@@ -99,15 +99,16 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
     if (!attempt || !currentItem) return;
 
     const snap = currentItem.snapshot;
+    const isMulti = snap.type === 'MULTI' || (snap.correct && snap.correct.length > 1);
     let nextAnswers: string[] = [];
 
-    if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
-      nextAnswers = [key];
-    } else if (snap.type === 'MULTI') {
+    if (isMulti) {
       const set = new Set(currentItem.selected_answers);
       if (set.has(key)) set.delete(key);
       else set.add(key);
       nextAnswers = Array.from(set);
+    } else if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
+      nextAnswers = [key];
     } else {
       // Flashcard toggle
       nextAnswers = currentItem.selected_answers.includes('DONE') ? [] : ['DONE'];
@@ -456,8 +457,20 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
               </div>
 
               {/* Options */}
-              {currentItem.snapshot.options && currentItem.snapshot.options.length > 0 ? (
+              {currentItem.snapshot.options && currentItem.snapshot.options.length > 0 ? (() => {
+                const isMulti = currentItem.snapshot.type === 'MULTI' || (currentItem.snapshot.correct && currentItem.snapshot.correct.length > 1);
+                return (
                 <div className="space-y-3 pt-2">
+                  {isMulti && (
+                    <div className="text-xs font-semibold text-purple-300 bg-purple-500/10 border border-purple-500/30 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                      <span>Câu hỏi nhiều lựa chọn — Hãy tích chọn tất cả các đáp án đúng.</span>
+                      {currentItem.selected_answers.length > 0 && (
+                        <span className="font-mono text-[11px] text-purple-200">
+                          Đã chọn: {currentItem.selected_answers.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {currentItem.snapshot.options.map(opt => {
                     const isSelected = currentItem.selected_answers.includes(opt.key);
 
@@ -467,23 +480,34 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
                         onClick={() => handleSelectOption(opt.key)}
                         className={`p-4 rounded-2xl border text-xs sm:text-sm flex items-start gap-3.5 transition cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-600/20 border-blue-500 text-blue-200 font-semibold shadow-md shadow-blue-600/10'
+                            ? isMulti
+                              ? 'bg-purple-600/20 border-purple-400 text-purple-100 font-semibold shadow-md shadow-purple-600/10'
+                              : 'bg-blue-600/20 border-blue-500 text-blue-200 font-semibold shadow-md shadow-blue-600/10'
                             : 'bg-slate-850 border-slate-700/80 hover:border-slate-500 text-slate-300'
                         }`}
                       >
-                        <span className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 transition ${
+                        <span className={`w-6 h-6 ${isMulti ? 'rounded-md' : 'rounded-full'} flex items-center justify-center font-bold text-xs shrink-0 transition ${
                           isSelected
-                            ? 'bg-blue-600 text-white'
+                            ? isMulti
+                              ? 'bg-purple-500 text-white'
+                              : 'bg-blue-600 text-white'
                             : 'bg-slate-700 text-slate-300'
                         }`}>
-                          {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
+                          {isMulti && isSelected
+                            ? '✓'
+                            : opt.key === 'TRUE'
+                            ? 'T'
+                            : opt.key === 'FALSE'
+                            ? 'F'
+                            : opt.key}
                         </span>
-                        <span className="leading-snug">{opt.text}</span>
+                        <span className="leading-snug flex-1">{opt.text}</span>
                       </div>
                     );
                   })}
                 </div>
-              ) : (
+                );
+              })() : (
                 /* Pure flashcard in mock */
                 <div className="p-6 rounded-2xl bg-slate-850 border border-slate-700 text-center space-y-4">
                   <p className="text-xs text-slate-400">Bạn đã nắm chắc kiến thức của câu hỏi này chưa?</p>

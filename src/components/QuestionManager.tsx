@@ -854,12 +854,18 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
               {/* Options for SINGLE / MULTI */}
               {(modalType === 'SINGLE' || modalType === 'MULTI') && (
                 <div>
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <label className="text-xs font-semibold text-slate-300">
-                      Danh sách đáp án lựa chọn & Đánh dấu đáp án đúng:
+                      Danh sách đáp án lựa chọn & Nhấn vào chữ cái (A, B, C...) để chọn đáp án đúng:
                     </label>
-                    <span className="text-[10px] text-slate-400">
-                      {modalType === 'SINGLE' ? 'Chọn đúng 1 đáp án' : 'Chọn 1 hoặc nhiều đáp án đúng'}
+                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded-lg ${
+                      modalType === 'MULTI'
+                        ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
+                        : 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
+                    }`}>
+                      {modalType === 'SINGLE'
+                        ? `Đáp án đúng: ${editingQuestion.correct?.join(', ') || 'Chưa chọn'}`
+                        : `Đã chọn ${editingQuestion.correct?.length || 0} đáp án đúng: ${editingQuestion.correct?.join(', ') || 'Chưa chọn'}`}
                     </span>
                   </div>
 
@@ -878,16 +884,22 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                                 const set = new Set(editingQuestion.correct || []);
                                 if (set.has(opt.key)) set.delete(opt.key);
                                 else set.add(opt.key);
-                                setEditingQuestion({ ...editingQuestion, correct: Array.from(set) });
+                                // Keep correct keys sorted in option order
+                                const ordered = (editingQuestion.options || [])
+                                  .map(o => o.key)
+                                  .filter(k => set.has(k));
+                                setEditingQuestion({ ...editingQuestion, correct: ordered });
                               }
                             }}
-                            className={`w-8 h-8 rounded-xl font-bold text-xs flex items-center justify-center shrink-0 border transition ${
+                            title={modalType === 'MULTI' ? 'Nhấn để chọn / bỏ chọn đáp án đúng này' : 'Nhấn để đặt làm đáp án đúng'}
+                            className={`h-9 min-w-[2.5rem] px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 shrink-0 border-2 transition cursor-pointer ${
                               isCorrect
-                                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                                : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500'
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-sm shadow-emerald-500/30'
+                                : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-slate-500 hover:text-white'
                             }`}
                           >
-                            {opt.key}
+                            <span>{opt.key}</span>
+                            {isCorrect && <span className="text-[10px]">✓</span>}
                           </button>
                           <input
                             type="text"
@@ -896,15 +908,57 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                             value={opt.text}
                             onChange={e => {
                               const opts = [...(editingQuestion.options || [])];
-                              opts[oIdx].text = e.target.value;
+                              opts[oIdx] = { ...opts[oIdx], text: e.target.value };
                               setEditingQuestion({ ...editingQuestion, options: opts });
                             }}
-                            className="flex-1 px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+                            className={`flex-1 px-3 py-2 bg-slate-800 border rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 ${
+                              isCorrect ? 'border-emerald-500/60' : 'border-slate-700'
+                            }`}
                           />
+                          {(editingQuestion.options?.length || 0) > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const remaining = (editingQuestion.options || []).filter((_, i) => i !== oIdx);
+                                const rekeyed = remaining.map((o, i) => ({
+                                  key: String.fromCharCode(65 + i),
+                                  text: o.text,
+                                  wasCorrect: editingQuestion.correct?.includes(o.key)
+                                }));
+                                setEditingQuestion({
+                                  ...editingQuestion,
+                                  options: rekeyed.map(({ key, text }) => ({ key, text })),
+                                  correct: rekeyed.filter(r => r.wasCorrect).map(r => r.key)
+                                });
+                              }}
+                              className="p-2 rounded-xl bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-400 border border-slate-700 transition cursor-pointer"
+                              title="Xóa phương án này"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+
+                  {(editingQuestion.options?.length || 0) < 8 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const currentOpts = editingQuestion.options || [];
+                        const nextKey = String.fromCharCode(65 + currentOpts.length);
+                        setEditingQuestion({
+                          ...editingQuestion,
+                          options: [...currentOpts, { key: nextKey, text: '' }]
+                        });
+                      }}
+                      className="mt-2.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-blue-300 hover:text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm phương án {String.fromCharCode(65 + (editingQuestion.options?.length || 0))}</span>
+                    </button>
+                  )}
                 </div>
               )}
 

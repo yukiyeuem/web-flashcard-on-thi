@@ -44,7 +44,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
   const [sessionItems, setSessionItems] = useState<StudySessionItem[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
-  const [userSelectedOption, setUserSelectedOption] = useState<string | null>(null);
+  const [userSelectedOptions, setUserSelectedOptions] = useState<string[]>([]);
   const [hasRevealedAnswer, setHasRevealedAnswer] = useState(false);
   const [questionStartTime, setQuestionStartTime] = useState<number>(Date.now());
   const [completedCount, setCompletedCount] = useState(0);
@@ -106,7 +106,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     setSessionItems(items);
     setCurrentIndex(0);
     setIsFlipped(false);
-    setUserSelectedOption(null);
+    setUserSelectedOptions([]);
     setHasRevealedAnswer(false);
     setCompletedCount(0);
     setQuestionStartTime(Date.now());
@@ -122,11 +122,17 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     const elapsedMs = Date.now() - questionStartTime;
     const snap = currentItem.snapshot;
 
+    const isMultiQuestion = snap.type === 'MULTI' || (snap.correct && snap.correct.length > 1);
     let isCorrect = true;
-    if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
-      isCorrect = userSelectedOption === snap.correct?.[0];
-    } else if (snap.type === 'MULTI') {
-      isCorrect = snap.correct?.includes(userSelectedOption || '') || false;
+    if (isMultiQuestion) {
+      const expectedSet = new Set(snap.correct || []);
+      const chosenSet = new Set(userSelectedOptions);
+      isCorrect =
+        expectedSet.size > 0 &&
+        expectedSet.size === chosenSet.size &&
+        [...expectedSet].every(k => chosenSet.has(k));
+    } else if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
+      isCorrect = userSelectedOptions.length === 1 && userSelectedOptions[0] === snap.correct?.[0];
     } else {
       isCorrect = rating !== 'AGAIN';
     }
@@ -147,7 +153,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     if (currentIndex + 1 < sessionItems.length) {
       setCurrentIndex(currentIndex + 1);
       setIsFlipped(false);
-      setUserSelectedOption(null);
+      setUserSelectedOptions([]);
       setHasRevealedAnswer(false);
       setQuestionStartTime(Date.now());
     } else {
@@ -384,15 +390,39 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           }`}
         >
           {/* FRONT SIDE */}
-          {!isFlipped ? (
+          {!isFlipped ? (() => {
+            const isMultiQuestion = q.type === 'MULTI' || (q.correct && q.correct.length > 1);
+            const expectedSet = new Set(q.correct || []);
+            const chosenSet = new Set(userSelectedOptions);
+            const isAnswerExactMatch =
+              expectedSet.size > 0 &&
+              expectedSet.size === chosenSet.size &&
+              [...expectedSet].every(k => chosenSet.has(k));
+
+            const handleToggleOption = (key: string) => {
+              if (hasRevealedAnswer) return;
+              if (isMultiQuestion) {
+                setUserSelectedOptions(prev =>
+                  prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
+                );
+              } else {
+                setUserSelectedOptions([key]);
+              }
+            };
+
+            return (
             <div className="space-y-6">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold text-slate-300 flex items-center gap-1.5">
                   <BrainCircuit className="w-4 h-4 text-blue-400" />
                   Mặt trước:
                 </span>
-                <span className="text-[11px] text-slate-500">
-                  {q.type === 'FLASHCARD' ? 'Nhấn để lật thẻ ↻' : 'Chọn đáp án bên dưới'}
+                <span className={`text-[11px] font-semibold ${isMultiQuestion ? 'text-purple-300' : 'text-slate-500'}`}>
+                  {q.type === 'FLASHCARD'
+                    ? 'Nhấn để lật thẻ ↻'
+                    : isMultiQuestion
+                    ? `Chọn nhiều đáp án${q.correct && q.correct.length > 1 ? ` (${q.correct.length} đáp án đúng)` : ''}`
+                    : 'Chọn 1 đáp án bên dưới'}
                 </span>
               </div>
 
@@ -401,11 +431,11 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                 {q.content}
               </div>
 
-              {/* Options for SINGLE / MULTI */}
+              {/* Options for SINGLE / MULTI / TRUE_FALSE */}
               {q.options && q.options.length > 0 && (
                 <div className="space-y-2.5 pt-2">
                   {q.options.map(opt => {
-                    const isSelected = userSelectedOption === opt.key;
+                    const isSelected = userSelectedOptions.includes(opt.key);
                     const isCorrect = q.correct?.includes(opt.key);
 
                     let itemStyle = 'bg-slate-800/80 border-slate-700 hover:border-slate-500 text-slate-200';
@@ -416,7 +446,9 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                         itemStyle = 'bg-red-500/20 border-red-500 text-red-200';
                       }
                     } else if (isSelected) {
-                      itemStyle = 'bg-blue-600/20 border-blue-500 text-blue-200 font-semibold';
+                      itemStyle = isMultiQuestion
+                        ? 'bg-purple-600/20 border-purple-400 text-purple-100 font-semibold'
+                        : 'bg-blue-600/20 border-blue-500 text-blue-200 font-semibold';
                     }
 
                     return (
@@ -424,19 +456,69 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                         key={opt.key}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!hasRevealedAnswer) {
-                            setUserSelectedOption(opt.key);
-                          }
+                          handleToggleOption(opt.key);
                         }}
                         className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-start gap-3 transition cursor-pointer ${itemStyle}`}
                       >
-                        <span className="w-6 h-6 rounded-lg bg-slate-700/80 flex items-center justify-center font-bold text-xs shrink-0">
-                          {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
+                        <span className={`w-6 h-6 ${isMultiQuestion ? 'rounded-md' : 'rounded-full'} flex items-center justify-center font-bold text-xs shrink-0 transition ${
+                          hasRevealedAnswer
+                            ? isCorrect
+                              ? 'bg-emerald-500 text-slate-950'
+                              : isSelected
+                              ? 'bg-red-500 text-white'
+                              : 'bg-slate-700/80 text-slate-300'
+                            : isSelected
+                            ? isMultiQuestion
+                              ? 'bg-purple-500 text-white'
+                              : 'bg-blue-600 text-white'
+                            : 'bg-slate-700/80 text-slate-300'
+                        }`}>
+                          {isMultiQuestion && isSelected && !hasRevealedAnswer
+                            ? '✓'
+                            : opt.key === 'TRUE'
+                            ? 'T'
+                            : opt.key === 'FALSE'
+                            ? 'F'
+                            : opt.key}
                         </span>
-                        <span className="leading-snug">{opt.text}</span>
+                        <span className="leading-snug flex-1">{opt.text}</span>
+                        {hasRevealedAnswer && isCorrect && isSelected && (
+                          <span className="text-[10px] font-bold text-emerald-300 shrink-0">✓ Bạn chọn đúng</span>
+                        )}
+                        {hasRevealedAnswer && isCorrect && !isSelected && (
+                          <span className="text-[10px] font-bold text-emerald-400 shrink-0">✓ Đáp án đúng</span>
+                        )}
+                        {hasRevealedAnswer && !isCorrect && isSelected && (
+                          <span className="text-[10px] font-bold text-red-300 shrink-0">✕ Bạn chọn sai</span>
+                        )}
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {/* Result banner & explanation after reveal */}
+              {q.type !== 'FLASHCARD' && hasRevealedAnswer && (
+                <div className="space-y-2.5 pt-1">
+                  {q.correct && q.correct.length > 0 && (
+                    <div className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
+                      isAnswerExactMatch
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                    }`}>
+                      <span>
+                        {isAnswerExactMatch
+                          ? '✓ Chính xác! Bạn đã chọn đúng toàn bộ đáp án.'
+                          : `✕ Chưa khớp hoàn toàn. Đáp án đúng: ${q.correct.join(', ')}`}
+                      </span>
+                    </div>
+                  )}
+                  {q.explanation && (
+                    <div className="p-3.5 rounded-xl bg-slate-800/70 border border-slate-700 text-xs text-slate-300 leading-relaxed">
+                      <strong className="text-blue-400">Giải thích: </strong>
+                      {q.explanation}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -451,7 +533,11 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                   className="w-full py-3 bg-slate-800 hover:bg-slate-750 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 transition flex items-center justify-center gap-2"
                 >
                   <RotateCw className="w-4 h-4 text-blue-400" />
-                  <span>Xem đáp án & Giải thích</span>
+                  <span>
+                    {isMultiQuestion && userSelectedOptions.length > 0
+                      ? `Kiểm tra đáp án (Đã chọn: ${userSelectedOptions.join(', ')})`
+                      : 'Xem đáp án & Giải thích'}
+                  </span>
                 </button>
               )}
 
@@ -463,7 +549,8 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                 </div>
               )}
             </div>
-          ) : (
+            );
+          })() : (
             /* BACK SIDE */
             <div className="space-y-6 rotate-y-180">
               <div className="flex items-center justify-between text-xs text-amber-400">

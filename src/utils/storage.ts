@@ -931,13 +931,14 @@ class StorageService {
       const snap = item.snapshot;
       let isCorrect = false;
 
-      if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
-        const expected = snap.correct?.[0];
-        isCorrect = item.selected_answers.length === 1 && item.selected_answers[0] === expected;
-      } else if (snap.type === 'MULTI') {
+      const isMulti = snap.type === 'MULTI' || (snap.correct && snap.correct.length > 1);
+      if (isMulti) {
         const expectedSet = new Set(snap.correct || []);
         const chosenSet = new Set(item.selected_answers);
-        isCorrect = expectedSet.size === chosenSet.size && [...expectedSet].every(k => chosenSet.has(k));
+        isCorrect = expectedSet.size > 0 && expectedSet.size === chosenSet.size && [...expectedSet].every(k => chosenSet.has(k));
+      } else if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
+        const expected = snap.correct?.[0];
+        isCorrect = item.selected_answers.length === 1 && item.selected_answers[0] === expected;
       } else {
         // Flashcard in mock mode
         isCorrect = item.selected_answers.length > 0;
