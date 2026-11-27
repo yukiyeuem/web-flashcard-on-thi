@@ -101,7 +101,7 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
     const snap = currentItem.snapshot;
     let nextAnswers: string[] = [];
 
-    if (snap.type === 'SINGLE') {
+    if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
       nextAnswers = [key];
     } else if (snap.type === 'MULTI') {
       const set = new Set(currentItem.selected_answers);
@@ -421,9 +421,17 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-mono font-bold text-slate-400">Câu hỏi #{currentIndex + 1}</span>
                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                    currentItem.snapshot.type === 'MULTI' ? 'bg-purple-500/20 text-purple-300' : 'bg-blue-500/20 text-blue-300'
+                    currentItem.snapshot.type === 'MULTI'
+                      ? 'bg-purple-500/20 text-purple-300'
+                      : currentItem.snapshot.type === 'TRUE_FALSE'
+                      ? 'bg-teal-500/20 text-teal-300'
+                      : 'bg-blue-500/20 text-blue-300'
                   }`}>
-                    {currentItem.snapshot.type === 'MULTI' ? 'Nhiều lựa chọn (MULTI)' : 'Chọn một đáp án (SINGLE)'}
+                    {currentItem.snapshot.type === 'MULTI'
+                      ? 'Nhiều lựa chọn (MULTI)'
+                      : currentItem.snapshot.type === 'TRUE_FALSE'
+                      ? 'Đúng / Sai (True/False)'
+                      : 'Chọn một đáp án (SINGLE)'}
                   </span>
                 </div>
 
@@ -468,7 +476,7 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
                             ? 'bg-blue-600 text-white'
                             : 'bg-slate-700 text-slate-300'
                         }`}>
-                          {opt.key}
+                          {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
                         </span>
                         <span className="leading-snug">{opt.text}</span>
                       </div>

@@ -123,7 +123,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
     const snap = currentItem.snapshot;
 
     let isCorrect = true;
-    if (snap.type === 'SINGLE') {
+    if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
       isCorrect = userSelectedOption === snap.correct?.[0];
     } else if (snap.type === 'MULTI') {
       isCorrect = snap.correct?.includes(userSelectedOption || '') || false;
@@ -355,8 +355,10 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
           <span className="text-xs font-bold text-slate-200">
             Câu {currentIndex + 1} / {sessionItems.length}
           </span>
-          <span className="text-[11px] text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded font-semibold">
-            {q.type}
+          <span className={`text-[11px] px-2 py-0.5 rounded font-semibold ${
+            q.type === 'TRUE_FALSE' ? 'text-teal-300 bg-teal-500/15' : 'text-amber-400 bg-amber-500/10'
+          }`}>
+            {q.type === 'TRUE_FALSE' ? 'TRUE / FALSE' : q.type}
           </span>
         </div>
 
@@ -429,7 +431,7 @@ export const StudySessionView: React.FC<StudySessionViewProps> = ({
                         className={`p-3.5 rounded-2xl border text-xs sm:text-sm flex items-start gap-3 transition cursor-pointer ${itemStyle}`}
                       >
                         <span className="w-6 h-6 rounded-lg bg-slate-700/80 flex items-center justify-center font-bold text-xs shrink-0">
-                          {opt.key}
+                          {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
                         </span>
                         <span className="leading-snug">{opt.text}</span>
                       </div>

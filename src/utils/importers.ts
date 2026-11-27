@@ -190,6 +190,46 @@ export function parseAndValidateImport(
         }
       }
 
+      // Check for True/False question pattern (e.g., Answer: True/False or options True & False)
+      const tfAnsMatch = text.match(/(?:đáp\s*án|answer|correct\s*answer|key):\s*(true|false|đúng|sai)\b/i);
+      const isTrueFalseOptions =
+        options.length === 2 &&
+        options.some(o => /^(true|đúng)$/i.test(o.text.trim())) &&
+        options.some(o => /^(false|sai)$/i.test(o.text.trim()));
+
+      if ((options.length === 0 && tfAnsMatch) || isTrueFalseOptions) {
+        const tfVal = tfAnsMatch ? tfAnsMatch[1].toLowerCase() : '';
+        const normalizedCorrect: string[] = [];
+        if (tfVal === 'true' || tfVal === 'đúng') {
+          normalizedCorrect.push('TRUE');
+        } else if (tfVal === 'false' || tfVal === 'sai') {
+          normalizedCorrect.push('FALSE');
+        } else if (correct.length === 1 && isTrueFalseOptions) {
+          const chosenOpt = options.find(o => o.key === correct[0]);
+          if (chosenOpt) {
+            normalizedCorrect.push(/^(true|đúng)$/i.test(chosenOpt.text.trim()) ? 'TRUE' : 'FALSE');
+          }
+        }
+
+        if (stem.trim()) {
+          intermediateList.push({
+            type: 'TRUE_FALSE',
+            content: stem.trim(),
+            options: [
+              { key: 'TRUE', text: 'True (Đúng)' },
+              { key: 'FALSE', text: 'False (Sai)' }
+            ],
+            correct: normalizedCorrect,
+            answer_content: null,
+            explanation: explanation.trim(),
+            topics: defaultTopicId ? [defaultTopicId] : [],
+            difficulty: 2,
+            source: 'DOCX'
+          });
+        }
+        return;
+      }
+
       // Detect if question is multi-choice from stem (e.g. "Choose three", "Choose two", "Chọn 2")
       const isMultiByStem = /(?:choose\s+(?:two|three|four|five|all)|chọn\s+(?:hai|ba|bốn|nhiều|\d+))/i.test(stem);
       const isMulti = correct.length > 1 || isMultiByStem;
@@ -223,6 +263,16 @@ export function parseAndValidateImport(
     if (raw.type === 'FLASHCARD') {
       if (!raw.answer_content || raw.answer_content.trim().length === 0) {
         errors.push('Mặt sau Flashcard không được để trống.');
+      }
+    } else if (raw.type === 'TRUE_FALSE') {
+      if (!raw.options || raw.options.length !== 2) {
+        raw.options = [
+          { key: 'TRUE', text: 'True (Đúng)' },
+          { key: 'FALSE', text: 'False (Sai)' }
+        ];
+      }
+      if (!raw.correct || raw.correct.length === 0) {
+        warnings.push('Câu Đúng/Sai chưa có đáp án. Bạn có thể bổ sung sau.');
       }
     } else {
       if (!raw.options || raw.options.length < 2) {

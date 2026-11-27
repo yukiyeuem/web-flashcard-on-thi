@@ -153,7 +153,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
           <div className="text-2xl font-extrabold text-white">{examStats.totalQuestions}</div>
           <div className="text-[11px] text-slate-500 truncate">
-            {examStats.flashcardCount} thẻ • {examStats.singleCount + examStats.multiCount} trắc nghiệm
+            {examStats.flashcardCount} thẻ • {examStats.singleCount + examStats.multiCount + examStats.trueFalseCount} câu hỏi
           </div>
         </div>
 

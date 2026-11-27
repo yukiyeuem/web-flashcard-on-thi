@@ -45,7 +45,14 @@ export async function exportQuestionsToDocx(
 
   questions.forEach((q, idx) => {
     // Question title & stem
-    const typeLabel = q.type === 'FLASHCARD' ? 'Thẻ ghi nhớ' : q.type === 'MULTI' ? 'Trắc nghiệm chọn nhiều' : 'Trắc nghiệm';
+    const typeLabel =
+      q.type === 'FLASHCARD'
+        ? 'Thẻ ghi nhớ'
+        : q.type === 'MULTI'
+        ? 'Trắc nghiệm chọn nhiều'
+        : q.type === 'TRUE_FALSE'
+        ? 'Đúng / Sai (True/False)'
+        : 'Trắc nghiệm';
     docParagraphs.push(
       new Paragraph({
         children: [
@@ -192,7 +199,8 @@ export async function exportQuestionsToPdf(
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(10);
     pdf.setTextColor(29, 78, 216); // blue
-    const qHeader = `Cau ${idx + 1} (${q.type}): `;
+    const pdfTypeLabel = q.type === 'TRUE_FALSE' ? 'TRUE/FALSE' : q.type;
+    const qHeader = `Cau ${idx + 1} (${pdfTypeLabel}): `;
     pdf.text(qHeader, margin, cursorY);
     const headerWidth = pdf.getTextWidth(qHeader);
 

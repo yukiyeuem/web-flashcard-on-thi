@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS questions (
   id TEXT PRIMARY KEY,
   exam_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
-  type TEXT NOT NULL, -- 'SINGLE' | 'MULTI' | 'FLASHCARD'
+  type TEXT NOT NULL, -- 'SINGLE' | 'MULTI' | 'TRUE_FALSE' | 'FLASHCARD'
   content TEXT NOT NULL, -- Mặt trước Flashcard hoặc Câu hỏi
   options TEXT, -- JSON Array: [{"key": "A", "text": "..."}]
   correct TEXT, -- JSON Array: ["A"]
@@ -151,55 +151,4 @@ VALUES (
   1700000000000,
   1700000000000,
   1700000000000
-);
-
--- Bộ đề AWS SAA-C03 mẫu
-INSERT OR REPLACE INTO exams (id, user_id, code, title, description, icon, color, passing_score, default_time_minutes, is_preset, created_at, updated_at)
-VALUES (
-  'exam-aws-saa',
-  'user-admin-huyhoang',
-  'SAA-C03',
-  'AWS Certified Solutions Architect – Associate',
-  'Kiến trúc hệ thống điện toán đám mây AWS: Compute, Storage, High Availability, Security.',
-  'Cloud',
-  '#f59e0b',
-  72,
-  130,
-  1,
-  1700000000000,
-  1700000000000
-);
-
--- Bộ đề Azure AZ-104 mẫu
-INSERT OR REPLACE INTO exams (id, user_id, code, title, description, icon, color, passing_score, default_time_minutes, is_preset, created_at, updated_at)
-VALUES (
-  'exam-az-104',
-  'user-admin-huyhoang',
-  'AZ-104',
-  'Microsoft Certified: Azure Administrator Associate',
-  'Quản trị hạ tầng Azure: Compute, VNet, Identity và Storage.',
-  'Server',
-  '#0284c7',
-  70,
-  120,
-  1,
-  1700010000000,
-  1700010000000
-);
-
--- Bộ đề PSM I mẫu
-INSERT OR REPLACE INTO exams (id, user_id, code, title, description, icon, color, passing_score, default_time_minutes, is_preset, created_at, updated_at)
-VALUES (
-  'exam-psm-1',
-  'user-admin-huyhoang',
-  'PSM I',
-  'Professional Scrum Master I',
-  'Chứng chỉ Scrum Master quốc tế: Scrum Framework, Roles, Events, Artifacts.',
-  'Award',
-  '#10b981',
-  85,
-  60,
-  1,
-  1700020000000,
-  1700020000000
 );

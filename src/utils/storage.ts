@@ -17,7 +17,7 @@ import {
   User
 } from '../types';
 import { calculateSM2 } from './sm2';
-import { SEED_AUDIT_LOGS, SEED_EXAMS, SEED_QUESTIONS, SEED_TOPICS, SEED_USERS } from '../data/seedData';
+import { SEED_AUDIT_LOGS, SEED_USERS } from '../data/seedData';
 
 const STORAGE_KEYS = {
   USERS: 'certflash_users_v1',
@@ -72,20 +72,129 @@ class StorageService {
 
     // Do not auto-login any user. Default state is guest mode requiring login.
 
+    // Initialize empty collections for clean zero-sample setup
     if (!localStorage.getItem(STORAGE_KEYS.EXAMS)) {
-      localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(SEED_EXAMS));
+      localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify([]));
     }
     if (!localStorage.getItem(STORAGE_KEYS.TOPICS)) {
-      localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify(SEED_TOPICS));
+      localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify([]));
     }
     if (!localStorage.getItem(STORAGE_KEYS.QUESTIONS)) {
-      localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(SEED_QUESTIONS));
+      localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify([]));
     }
     if (!localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS)) {
       localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(SEED_AUDIT_LOGS));
     }
     if (!localStorage.getItem(STORAGE_KEYS.OTP_CODES)) {
       localStorage.setItem(STORAGE_KEYS.OTP_CODES, JSON.stringify([]));
+    }
+
+    // Safely purge old mock preset exams/topics/questions while preserving & migrating any user-created topics/questions
+    this.migrateAwayFromPresetData();
+  }
+
+  private migrateAwayFromPresetData() {
+    try {
+      const PRESET_EXAM_IDS = new Set(['exam-aws-saa', 'exam-az-104', 'exam-psm-1']);
+      const PRESET_TOPIC_PREFIXES = ['topic-aws-', 'topic-az-', 'topic-psm-'];
+
+      const exams: Exam[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.EXAMS) || '[]');
+      const topics: Topic[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.TOPICS) || '[]');
+      const questions: Question[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.QUESTIONS) || '[]');
+
+      const hasPresetExam = exams.some(e => e.is_preset || PRESET_EXAM_IDS.has(e.id));
+      const hasPresetQuestion = questions.some(q => q.source === 'PRESET');
+      const hasPresetTopic = topics.some(t => PRESET_TOPIC_PREFIXES.some(p => t.id.startsWith(p)));
+
+      if (!hasPresetExam && !hasPresetQuestion && !hasPresetTopic) {
+        return;
+      }
+
+      const isPresetTopic = (t: Topic) => PRESET_TOPIC_PREFIXES.some(p => t.id.startsWith(p));
+      const isPresetExam = (e: Exam) => Boolean(e.is_preset) || PRESET_EXAM_IDS.has(e.id);
+
+      // Keep only user-created (non-preset) topics and questions
+      const cleanTopics = topics.filter(t => !isPresetTopic(t));
+      const cleanQuestions = questions.filter(q => q.source !== 'PRESET');
+      const cleanExams = exams.filter(e => !isPresetExam(e));
+
+      const now = Date.now();
+      const migratedExamByTopicId = new Map<string, string>();
+      const fallbackExamByUserId = new Map<string, string>();
+
+      // If the user created custom topics under a preset exam (e.g. exam-aws-saa),
+      // promote each custom topic into a real Certificate/Exam with that exact topic name!
+      cleanTopics.forEach((topic, idx) => {
+        if (PRESET_EXAM_IDS.has(topic.exam_id) || !cleanExams.some(e => e.id === topic.exam_id)) {
+          const ownerId = topic.user_id || 'user-admin-huyhoang';
+          const newExamId = 'exam-migrated-' + topic.id;
+          if (!cleanExams.some(e => e.id === newExamId)) {
+            cleanExams.push({
+              id: newExamId,
+              user_id: ownerId,
+              code: topic.name.trim(),
+              title: topic.name.trim(),
+              description: topic.description || `Bộ câu hỏi ôn tập cho chủ đề ${topic.name.trim()}`,
+              icon: 'BookOpen',
+              color: topic.color || '#3b82f6',
+              passing_score: 70,
+              default_time_minutes: 60,
+              is_preset: false,
+              created_at: now + idx,
+              updated_at: now + idx
+            });
+          }
+          migratedExamByTopicId.set(topic.id, newExamId);
+          topic.exam_id = newExamId;
+          topic.user_id = ownerId;
+        }
+      });
+
+      // Re-link any user-created questions that pointed to a removed preset exam
+      cleanQuestions.forEach(q => {
+        // Strip removed preset topic IDs from question.topics
+        q.topics = (q.topics || []).filter(tid => !PRESET_TOPIC_PREFIXES.some(p => tid.startsWith(p)));
+
+        if (PRESET_EXAM_IDS.has(q.exam_id) || !cleanExams.some(e => e.id === q.exam_id)) {
+          const matchedTopicId = q.topics.find(tid => migratedExamByTopicId.has(tid));
+          if (matchedTopicId) {
+            q.exam_id = migratedExamByTopicId.get(matchedTopicId)!;
+          } else {
+            const ownerId = q.user_id || 'user-admin-huyhoang';
+            let fallbackId = fallbackExamByUserId.get(ownerId);
+            if (!fallbackId) {
+              const existingOwnerExam = cleanExams.find(e => e.user_id === ownerId);
+              if (existingOwnerExam) {
+                fallbackId = existingOwnerExam.id;
+              } else {
+                fallbackId = 'exam-custom-' + now;
+                cleanExams.push({
+                  id: fallbackId,
+                  user_id: ownerId,
+                  code: 'Bộ đề của tôi',
+                  title: 'Bộ đề của tôi',
+                  description: 'Bộ câu hỏi bạn đã tạo và tải lên.',
+                  icon: 'BookOpen',
+                  color: '#3b82f6',
+                  passing_score: 70,
+                  default_time_minutes: 60,
+                  is_preset: false,
+                  created_at: now,
+                  updated_at: now
+                });
+              }
+              fallbackExamByUserId.set(ownerId, fallbackId);
+            }
+            q.exam_id = fallbackId;
+          }
+        }
+      });
+
+      localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(cleanExams));
+      localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify(cleanTopics));
+      localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(cleanQuestions));
+    } catch (e) {
+      console.error('Error migrating preset data', e);
     }
   }
 
@@ -410,8 +519,7 @@ class StorageService {
   public getExams(userId: string): Exam[] {
     const raw = localStorage.getItem(STORAGE_KEYS.EXAMS);
     const all: Exam[] = raw ? JSON.parse(raw) : [];
-    // Isolated to user or presets copied to user
-    return all.filter(e => e.user_id === userId || (e.is_preset && !all.some(other => other.code === e.code && other.user_id === userId)));
+    return all.filter(e => e.user_id === userId);
   }
 
   public saveExam(exam: Exam, userId: string): Exam {
@@ -420,9 +528,10 @@ class StorageService {
     const index = all.findIndex(e => e.id === exam.id && e.user_id === userId);
 
     const now = Date.now();
-    const updated = {
+    const updated: Exam = {
       ...exam,
       user_id: userId,
+      is_preset: false,
       updated_at: now
     };
 
@@ -438,10 +547,36 @@ class StorageService {
     return updated;
   }
 
+  public deleteExam(examId: string, userId: string): void {
+    const allExams: Exam[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.EXAMS) || '[]');
+    localStorage.setItem(
+      STORAGE_KEYS.EXAMS,
+      JSON.stringify(allExams.filter(e => !(e.id === examId && e.user_id === userId)))
+    );
+
+    const allTopics: Topic[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.TOPICS) || '[]');
+    localStorage.setItem(
+      STORAGE_KEYS.TOPICS,
+      JSON.stringify(allTopics.filter(t => !(t.exam_id === examId && t.user_id === userId)))
+    );
+
+    const allQuestions: Question[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.QUESTIONS) || '[]');
+    localStorage.setItem(
+      STORAGE_KEYS.QUESTIONS,
+      JSON.stringify(allQuestions.filter(q => !(q.exam_id === examId && q.user_id === userId)))
+    );
+
+    const allProgress: QuestionProgress[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.PROGRESS) || '[]');
+    localStorage.setItem(
+      STORAGE_KEYS.PROGRESS,
+      JSON.stringify(allProgress.filter(p => !(p.exam_id === examId && p.user_id === userId)))
+    );
+  }
+
   public getTopics(examId: string, userId: string): Topic[] {
     const raw = localStorage.getItem(STORAGE_KEYS.TOPICS);
     const all: Topic[] = raw ? JSON.parse(raw) : [];
-    return all.filter(t => t.exam_id === examId && (t.user_id === userId || !t.user_id || t.id.startsWith('topic-')));
+    return all.filter(t => t.exam_id === examId && t.user_id === userId);
   }
 
   public saveTopic(topic: Topic, userId: string): Topic {
@@ -497,8 +632,7 @@ class StorageService {
     const raw = localStorage.getItem(STORAGE_KEYS.QUESTIONS);
     const all: Question[] = raw ? JSON.parse(raw) : [];
     return all.filter(q => {
-      const matchUser = q.user_id === userId || (q.source === 'PRESET');
-      if (!matchUser) return false;
+      if (q.user_id !== userId) return false;
       return examId ? q.exam_id === examId : true;
     });
   }
@@ -513,6 +647,7 @@ class StorageService {
       totalQuestions: uniqueIds.size,
       singleCount: questions.filter(q => q.type === 'SINGLE').length,
       multiCount: questions.filter(q => q.type === 'MULTI').length,
+      trueFalseCount: questions.filter(q => q.type === 'TRUE_FALSE').length,
       flashcardCount: questions.filter(q => q.type === 'FLASHCARD').length
     };
   }
@@ -529,6 +664,13 @@ class StorageService {
     if (q.type === 'FLASHCARD') {
       if (!q.answer_content || q.answer_content.trim().length === 0) {
         errors.push('Mặt sau Flashcard (answer_content) là bắt buộc và không được để trống (ADD-04).');
+      }
+    } else if (q.type === 'TRUE_FALSE') {
+      if (!q.options || q.options.length !== 2) {
+        errors.push('Câu hỏi Đúng / Sai (True/False) phải có đúng 2 lựa chọn True và False.');
+      }
+      if (!q.correct || q.correct.length !== 1) {
+        errors.push('Câu hỏi Đúng / Sai (True/False) phải chọn đúng 1 đáp án (True hoặc False).');
       }
     } else {
       // SINGLE or MULTI
@@ -789,7 +931,7 @@ class StorageService {
       const snap = item.snapshot;
       let isCorrect = false;
 
-      if (snap.type === 'SINGLE') {
+      if (snap.type === 'SINGLE' || snap.type === 'TRUE_FALSE') {
         const expected = snap.correct?.[0];
         isCorrect = item.selected_answers.length === 1 && item.selected_answers[0] === expected;
       } else if (snap.type === 'MULTI') {

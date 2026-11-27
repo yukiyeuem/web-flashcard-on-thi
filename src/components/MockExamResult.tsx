@@ -218,7 +218,9 @@ export const MockExamResult: React.FC<MockExamResultProps> = ({
                     }`}>
                       {item.is_correct ? '✓ Đúng' : '✕ Chưa chính xác'}
                     </span>
-                    <span className="text-[10px] text-slate-500 font-semibold">{snap.type}</span>
+                    <span className="text-[10px] text-slate-500 font-semibold">
+                      {snap.type === 'TRUE_FALSE' ? 'TRUE / FALSE' : snap.type}
+                    </span>
                   </div>
                   {item.is_flagged && (
                     <span className="text-[10px] text-amber-400 font-bold">🚩 Có cắm cờ</span>
@@ -251,7 +253,7 @@ export const MockExamResult: React.FC<MockExamResultProps> = ({
                           <span className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[10px] shrink-0 ${
                             isRealCorrect ? 'bg-emerald-500 text-slate-950' : wasChosen ? 'bg-red-500 text-white' : 'bg-slate-700'
                           }`}>
-                            {opt.key}
+                            {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
                           </span>
                           <span className="leading-snug">{opt.text}</span>
                           {wasChosen && (

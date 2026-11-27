@@ -14,15 +14,22 @@ import {
   Crown,
   BookOpen,
   LogOut,
-  KeyRound
+  KeyRound,
+  Plus,
+  Edit3,
+  Trash2
 } from 'lucide-react';
-import { Exam, MockAttempt, User } from '../types';
+import { Exam, MockAttempt, Topic, User } from '../types';
 
 interface NavbarProps {
   currentUser: User | null;
   activeExam: Exam | null;
   exams: Exam[];
+  topics?: Topic[];
   onSelectExam: (exam: Exam) => void;
+  onOpenCreateExam?: () => void;
+  onEditExam?: (exam: Exam) => void;
+  onDeleteExam?: (exam: Exam) => void;
   activeTab: 'dashboard' | 'questions' | 'study' | 'mock' | 'admin';
   onChangeTab: (tab: 'dashboard' | 'questions' | 'study' | 'mock' | 'admin') => void;
   onOpenAuth: () => void;
@@ -38,7 +45,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentUser,
   activeExam,
   exams,
+  topics = [],
   onSelectExam,
+  onOpenCreateExam,
+  onEditExam,
+  onDeleteExam,
   activeTab,
   onChangeTab,
   onOpenAuth,
@@ -116,8 +127,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             </div>
 
-            {/* High-Visibility Exam Selector */}
-            {exams.length > 0 && (
+            {/* High-Visibility Exam / Topic Selector */}
+            {currentUser && (
               <div className="relative exam-dropdown-container">
                 <button
                   onClick={(e) => {
@@ -125,7 +136,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setShowExamDropdown(!showExamDropdown);
                     setShowUserDropdown(false);
                   }}
-                  className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 border-2 border-slate-600 hover:border-blue-400 text-xs sm:text-sm font-bold text-white transition shadow-sm"
+                  className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 border-2 border-slate-600 hover:border-blue-400 text-xs sm:text-sm font-bold text-white transition shadow-sm cursor-pointer"
                 >
                   <span 
                     className="w-3 h-3 rounded-full shrink-0 ring-2 ring-white/30" 
@@ -135,43 +146,131 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span className="text-[10px] uppercase font-bold text-slate-400 leading-none">
                       Chứng chỉ đang chọn
                     </span>
-                    <span className="text-xs sm:text-sm font-extrabold text-white truncate max-w-[130px] sm:max-w-[200px]">
-                      {activeExam?.code || 'Chọn chứng chỉ'}
+                    <span className="text-xs sm:text-sm font-extrabold text-white truncate max-w-[140px] sm:max-w-[220px]">
+                      {activeExam ? activeExam.title : 'Tạo chứng chỉ mới'}
                     </span>
                   </div>
                   <ChevronDown className="w-4 h-4 text-slate-300 shrink-0 ml-1" />
                 </button>
 
                 {showExamDropdown && (
-                  <div className="absolute left-0 mt-2 w-80 bg-slate-900 rounded-2xl border-2 border-slate-700 shadow-2xl p-2.5 z-50 animate-in fade-in zoom-in-95">
-                    <div className="px-3 py-2 text-xs font-bold text-blue-400 uppercase tracking-wider border-b border-slate-800">
-                      Chọn Bộ Đề Ôn Thi
+                  <div className="absolute left-0 mt-2 w-84 bg-slate-900 rounded-2xl border-2 border-slate-700 shadow-2xl p-2.5 z-50 animate-in fade-in zoom-in-95">
+                    <div className="px-3 py-2 text-xs font-bold text-blue-400 uppercase tracking-wider border-b border-slate-800 flex items-center justify-between">
+                      <span>Chứng chỉ / Chủ đề đã tạo ({exams.length})</span>
                     </div>
-                    <div className="space-y-1 mt-1.5">
-                      {exams.map(e => (
-                        <button
-                          key={e.id}
-                          onClick={() => {
-                            onSelectExam(e);
-                            setShowExamDropdown(false);
-                          }}
-                          className={`w-full text-left px-3.5 py-2.5 rounded-xl text-xs flex items-center justify-between transition ${
-                            activeExam?.id === e.id
-                              ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/30'
-                              : 'hover:bg-slate-800 text-slate-200'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: e.color }} />
-                            <div>
-                              <div className="font-extrabold text-sm text-white">{e.code}</div>
-                              <div className="text-[11px] opacity-80 truncate max-w-[190px]">{e.title}</div>
+
+                    <div className="space-y-1 mt-1.5 max-h-64 overflow-y-auto pr-0.5">
+                      {exams.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-slate-400">
+                          Chưa có chứng chỉ nào. Hãy tạo chủ đề chứng chỉ đầu tiên của bạn!
+                        </div>
+                      ) : (
+                        exams.map(e => (
+                          <div
+                            key={e.id}
+                            className={`w-full px-3 py-2 rounded-xl text-xs flex items-center justify-between gap-2 transition ${
+                              activeExam?.id === e.id
+                                ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/30'
+                                : 'hover:bg-slate-800 text-slate-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectExam(e);
+                                setShowExamDropdown(false);
+                              }}
+                              className="flex-1 text-left flex items-center gap-2.5 min-w-0 cursor-pointer"
+                            >
+                              <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: e.color }} />
+                              <div className="min-w-0">
+                                <div className="font-extrabold text-sm text-white truncate">{e.title}</div>
+                                {e.code && e.code !== e.title && (
+                                  <div className="text-[10px] opacity-80 truncate">{e.code}</div>
+                                )}
+                              </div>
+                            </button>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {activeExam?.id === e.id && <CheckCircle2 className="w-3.5 h-3.5 text-white mr-0.5" />}
+                              {onEditExam && (
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setShowExamDropdown(false);
+                                    onEditExam(e);
+                                  }}
+                                  className={`p-1 rounded-lg transition cursor-pointer ${
+                                    activeExam?.id === e.id
+                                      ? 'hover:bg-blue-500 text-blue-100 hover:text-white'
+                                      : 'hover:bg-slate-700 text-slate-400 hover:text-blue-400'
+                                  }`}
+                                  title="Đổi tên / Sửa chứng chỉ"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {onDeleteExam && (
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setShowExamDropdown(false);
+                                    onDeleteExam(e);
+                                  }}
+                                  className={`p-1 rounded-lg transition cursor-pointer ${
+                                    activeExam?.id === e.id
+                                      ? 'hover:bg-red-500/40 text-blue-100 hover:text-white'
+                                      : 'hover:bg-red-500/20 text-slate-400 hover:text-red-400'
+                                  }`}
+                                  title="Xóa chứng chỉ"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
-                          {activeExam?.id === e.id && <CheckCircle2 className="w-4 h-4 text-white shrink-0" />}
-                        </button>
-                      ))}
+                        ))
+                      )}
                     </div>
+
+                    {/* Show Topics created inside active certificate */}
+                    {activeExam && topics.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-slate-800 px-2">
+                        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                          Chủ đề con ({topics.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {topics.map(t => (
+                            <span
+                              key={t.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-300"
+                            >
+                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: t.color || '#3b82f6' }} />
+                              <span className="truncate max-w-[120px]">{t.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Create New Certificate Button */}
+                    {onOpenCreateExam && (
+                      <div className="mt-2 pt-2 border-t border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowExamDropdown(false);
+                            onOpenCreateExam();
+                          }}
+                          className="w-full py-2.5 px-3 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 hover:text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Tạo chứng chỉ / chủ đề mới</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

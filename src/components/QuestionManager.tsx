@@ -80,18 +80,28 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
   const handleOpenCreate = (type: QuestionType = 'SINGLE') => {
     setModalType(type);
     setValidationErrors([]);
+    const defaultOptions: QuestionOption[] =
+      type === 'FLASHCARD'
+        ? []
+        : type === 'TRUE_FALSE'
+        ? [
+            { key: 'TRUE', text: 'True (Đúng)' },
+            { key: 'FALSE', text: 'False (Sai)' }
+          ]
+        : [
+            { key: 'A', text: '' },
+            { key: 'B', text: '' },
+            { key: 'C', text: '' },
+            { key: 'D', text: '' }
+          ];
+
     setEditingQuestion({
       exam_id: activeExam.id,
       user_id: currentUser.id,
       type,
       content: '',
-      options: type === 'FLASHCARD' ? [] : [
-        { key: 'A', text: '' },
-        { key: 'B', text: '' },
-        { key: 'C', text: '' },
-        { key: 'D', text: '' }
-      ],
-      correct: type === 'FLASHCARD' ? [] : ['A'],
+      options: defaultOptions,
+      correct: type === 'FLASHCARD' ? [] : type === 'TRUE_FALSE' ? ['TRUE'] : ['A'],
       answer_content: type === 'FLASHCARD' ? '' : null,
       explanation: '',
       topics: topics.length > 0 ? [topics[0].id] : [],
@@ -105,17 +115,27 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
     e.preventDefault();
     if (!editingQuestion) return;
 
+    const normalizedOptions =
+      modalType === 'FLASHCARD'
+        ? []
+        : modalType === 'TRUE_FALSE'
+        ? [
+            { key: 'TRUE', text: 'True (Đúng)' },
+            { key: 'FALSE', text: 'False (Sai)' }
+          ]
+        : (editingQuestion.options || []);
+
     const questionToSave: Question = {
       id: editingQuestion.id || 'q-' + Date.now(),
       exam_id: activeExam.id,
       user_id: currentUser.id,
       type: modalType,
       content: editingQuestion.content || '',
-      options: modalType === 'FLASHCARD' ? [] : (editingQuestion.options || []),
+      options: normalizedOptions,
       correct: modalType === 'FLASHCARD' ? [] : (editingQuestion.correct || []),
       answer_content: modalType === 'FLASHCARD' ? (editingQuestion.answer_content || '') : null,
       explanation: editingQuestion.explanation || '',
-      topics: editingQuestion.topics || [],
+      topics: (editingQuestion.topics || []).filter(Boolean),
       difficulty: (editingQuestion.difficulty as any) || 2,
       source: editingQuestion.source || 'MANUAL',
       version: editingQuestion.version || 1,
@@ -324,21 +344,25 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
         </div>
 
         {/* BR-32 Deduplication Stat Bar */}
-        <div className="mt-6 pt-5 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="mt-6 pt-5 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div className="p-3 rounded-2xl bg-slate-850 border border-slate-800">
-            <span className="text-[11px] text-slate-400 font-medium">Tổng câu hỏi (BR-32 Không trùng)</span>
+            <span className="text-[11px] text-slate-400 font-medium">Tổng câu hỏi</span>
             <div className="text-xl font-extrabold text-white mt-0.5">{stats.totalQuestions}</div>
           </div>
           <div className="p-3 rounded-2xl bg-slate-850 border border-slate-800">
-            <span className="text-[11px] text-blue-400 font-medium">Trắc nghiệm 1 đáp án (SINGLE)</span>
+            <span className="text-[11px] text-blue-400 font-medium">1 đáp án (SINGLE)</span>
             <div className="text-xl font-extrabold text-blue-200 mt-0.5">{stats.singleCount}</div>
           </div>
           <div className="p-3 rounded-2xl bg-slate-850 border border-slate-800">
-            <span className="text-[11px] text-purple-400 font-medium">Trắc nghiệm nhiều đáp án (MULTI)</span>
+            <span className="text-[11px] text-purple-400 font-medium">Nhiều đáp án (MULTI)</span>
             <div className="text-xl font-extrabold text-purple-200 mt-0.5">{stats.multiCount}</div>
           </div>
           <div className="p-3 rounded-2xl bg-slate-850 border border-slate-800">
-            <span className="text-[11px] text-amber-400 font-medium">Thẻ ghi nhớ (FLASHCARD ADD-04)</span>
+            <span className="text-[11px] text-teal-400 font-medium">Đúng / Sai (TRUE/FALSE)</span>
+            <div className="text-xl font-extrabold text-teal-200 mt-0.5">{stats.trueFalseCount}</div>
+          </div>
+          <div className="p-3 rounded-2xl bg-slate-850 border border-slate-800">
+            <span className="text-[11px] text-amber-400 font-medium">Thẻ ghi nhớ (FLASHCARD)</span>
             <div className="text-xl font-extrabold text-amber-200 mt-0.5">{stats.flashcardCount}</div>
           </div>
         </div>
@@ -381,6 +405,7 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
             <option value="ALL">Tất cả loại câu hỏi</option>
             <option value="SINGLE">Trắc nghiệm SINGLE</option>
             <option value="MULTI">Trắc nghiệm MULTI</option>
+            <option value="TRUE_FALSE">Đúng / Sai (TRUE/FALSE)</option>
             <option value="FLASHCARD">Thẻ FLASHCARD</option>
           </select>
 
@@ -423,9 +448,11 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                         ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                         : q.type === 'MULTI'
                         ? 'bg-purple-500/15 text-purple-300 border border-purple-500/30'
+                        : q.type === 'TRUE_FALSE'
+                        ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
                         : 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
                     }`}>
-                      {q.type}
+                      {q.type === 'TRUE_FALSE' ? 'TRUE / FALSE' : q.type}
                     </span>
                     <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-300">
                       Độ khó: {q.difficulty === 1 ? 'Dễ' : q.difficulty === 2 ? 'Trung bình' : 'Khó'}
@@ -495,7 +522,7 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                           <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 ${
                             isCorrect ? 'bg-emerald-500 text-slate-950' : 'bg-slate-700 text-slate-300'
                           }`}>
-                            {opt.key}
+                            {opt.key === 'TRUE' ? 'T' : opt.key === 'FALSE' ? 'F' : opt.key}
                           </span>
                           <span className="leading-snug">{opt.text}</span>
                         </div>
@@ -671,35 +698,65 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
               {/* Type selector */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1.5">Loại câu hỏi:</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['SINGLE', 'MULTI', 'FLASHCARD'] as QuestionType[]).map(t => (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(['SINGLE', 'MULTI', 'TRUE_FALSE', 'FLASHCARD'] as QuestionType[]).map(t => (
                     <button
                       key={t}
                       type="button"
                       onClick={() => {
                         setModalType(t);
-                        setEditingQuestion(prev => ({
-                          ...prev,
-                          type: t,
-                          options: t === 'FLASHCARD' ? [] : (prev?.options?.length ? prev.options : [
-                            { key: 'A', text: '' },
-                            { key: 'B', text: '' },
-                            { key: 'C', text: '' },
-                            { key: 'D', text: '' }
-                          ]),
-                          correct: t === 'FLASHCARD' ? [] : ['A'],
-                          answer_content: t === 'FLASHCARD' ? (prev?.answer_content || '') : null
-                        }));
+                        setValidationErrors([]);
+                        setEditingQuestion(prev => {
+                          const prevHasTfOpts = prev?.options?.some(o => o.key === 'TRUE' || o.key === 'FALSE');
+                          const nextOptions: QuestionOption[] =
+                            t === 'FLASHCARD'
+                              ? []
+                              : t === 'TRUE_FALSE'
+                              ? [
+                                  { key: 'TRUE', text: 'True (Đúng)' },
+                                  { key: 'FALSE', text: 'False (Sai)' }
+                                ]
+                              : prev?.options?.length && !prevHasTfOpts
+                              ? prev.options
+                              : [
+                                  { key: 'A', text: '' },
+                                  { key: 'B', text: '' },
+                                  { key: 'C', text: '' },
+                                  { key: 'D', text: '' }
+                                ];
+
+                          const nextCorrect =
+                            t === 'FLASHCARD'
+                              ? []
+                              : t === 'TRUE_FALSE'
+                              ? (prev?.correct?.includes('FALSE') ? ['FALSE'] : ['TRUE'])
+                              : prevHasTfOpts || !prev?.correct?.length
+                              ? ['A']
+                              : t === 'SINGLE'
+                              ? [prev.correct[0]]
+                              : prev.correct;
+
+                          return {
+                            ...prev,
+                            type: t,
+                            options: nextOptions,
+                            correct: nextCorrect,
+                            answer_content: t === 'FLASHCARD' ? (prev?.answer_content || '') : null
+                          };
+                        });
                       }}
-                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                      className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition ${
                         modalType === t
-                          ? 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/25'
+                          ? t === 'TRUE_FALSE'
+                            ? 'bg-teal-600 text-white border-teal-400 shadow-lg shadow-teal-600/25'
+                            : 'bg-blue-600 text-white border-blue-500 shadow-lg shadow-blue-600/25'
                           : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
                       }`}
                     >
-                      {t === 'SINGLE' && 'Trắc nghiệm 1 đáp án'}
+                      {t === 'SINGLE' && '1 đáp án (SINGLE)'}
                       {t === 'MULTI' && 'Nhiều đáp án (MULTI)'}
-                      {t === 'FLASHCARD' && 'Thẻ FLASHCARD (2 mặt)'}
+                      {t === 'TRUE_FALSE' && 'Đúng / Sai (True/False)'}
+                      {t === 'FLASHCARD' && 'Thẻ FLASHCARD'}
                     </button>
                   ))}
                 </div>
@@ -708,12 +765,22 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
               {/* Content / Front */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  {modalType === 'FLASHCARD' ? 'Nội dung Mặt trước (Front Content):' : 'Nội dung câu hỏi / Tình huống:'}
+                  {modalType === 'FLASHCARD'
+                    ? 'Nội dung Mặt trước (Front Content):'
+                    : modalType === 'TRUE_FALSE'
+                    ? 'Nhận định / Câu hỏi Đúng hay Sai:'
+                    : 'Nội dung câu hỏi / Tình huống:'}
                 </label>
                 <textarea
                   required
                   rows={3}
-                  placeholder={modalType === 'FLASHCARD' ? 'Thuật ngữ, khái niệm hoặc câu hỏi cần nhớ...' : 'Mô tả bài toán hoặc câu hỏi chứng chỉ...'}
+                  placeholder={
+                    modalType === 'FLASHCARD'
+                      ? 'Thuật ngữ, khái niệm hoặc câu hỏi cần nhớ...'
+                      : modalType === 'TRUE_FALSE'
+                      ? 'Nhập phát biểu cần đánh giá Đúng (True) hoặc Sai (False)...'
+                      : 'Mô tả bài toán hoặc câu hỏi chứng chỉ...'
+                  }
                   value={editingQuestion.content || ''}
                   onChange={e => setEditingQuestion({ ...editingQuestion, content: e.target.value })}
                   className="w-full p-3 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
@@ -738,8 +805,54 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                 </div>
               )}
 
+              {/* True / False Answer Picker */}
+              {modalType === 'TRUE_FALSE' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-2">
+                    Chọn đáp án chính xác (True / False):
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    {[
+                      { key: 'TRUE', label: 'True (Đúng)', badge: 'T', activeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-lg shadow-emerald-500/15', badgeActive: 'bg-emerald-500 text-slate-950' },
+                      { key: 'FALSE', label: 'False (Sai)', badge: 'F', activeClass: 'bg-red-500/20 border-red-400 text-red-200 shadow-lg shadow-red-500/15', badgeActive: 'bg-red-500 text-white' }
+                    ].map(opt => {
+                      const isCorrect = editingQuestion.correct?.includes(opt.key);
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() =>
+                            setEditingQuestion({
+                              ...editingQuestion,
+                              options: [
+                                { key: 'TRUE', text: 'True (Đúng)' },
+                                { key: 'FALSE', text: 'False (Sai)' }
+                              ],
+                              correct: [opt.key]
+                            })
+                          }
+                          className={`p-4 rounded-2xl border-2 flex items-center justify-center gap-3 font-bold text-sm transition cursor-pointer ${
+                            isCorrect
+                              ? opt.activeClass
+                              : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          <span className={`w-7 h-7 rounded-xl flex items-center justify-center font-black text-xs ${
+                            isCorrect ? opt.badgeActive : 'bg-slate-700 text-slate-300'
+                          }`}>
+                            {opt.badge}
+                          </span>
+                          <span>{opt.label}</span>
+                          {isCorrect && <CheckCircle2 className="w-4 h-4 ml-1" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Options for SINGLE / MULTI */}
-              {modalType !== 'FLASHCARD' && (
+              {(modalType === 'SINGLE' || modalType === 'MULTI') && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-xs font-semibold text-slate-300">
@@ -815,9 +928,10 @@ export const QuestionManager: React.FC<QuestionManagerProps> = ({
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">Gắn chủ đề (Topic):</label>
                   <select
                     value={editingQuestion.topics?.[0] || ''}
-                    onChange={e => setEditingQuestion({ ...editingQuestion, topics: [e.target.value] })}
+                    onChange={e => setEditingQuestion({ ...editingQuestion, topics: e.target.value ? [e.target.value] : [] })}
                     className="w-full p-2.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500"
                   >
+                    <option value="">-- Chưa gắn chủ đề --</option>
                     {topics.map(t => (
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}

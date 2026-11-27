@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS questions (
   id TEXT PRIMARY KEY,
   exam_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
-  type TEXT NOT NULL, -- 'SINGLE', 'MULTI', hoặc 'FLASHCARD'
+  type TEXT NOT NULL, -- 'SINGLE', 'MULTI', 'TRUE_FALSE', hoặc 'FLASHCARD'
   content TEXT NOT NULL, -- Nội dung câu hỏi hoặc Mặt trước thẻ Flashcard
   options_json TEXT, -- JSON array các phương án [{ key: 'A', text: '...' }]
   correct_json TEXT, -- JSON array các đáp án đúng ["A"] hoặc ["A", "C"]

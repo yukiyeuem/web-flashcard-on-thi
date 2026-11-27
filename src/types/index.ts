@@ -73,10 +73,10 @@ export interface Topic {
   color?: string;
 }
 
-export type QuestionType = 'SINGLE' | 'MULTI' | 'FLASHCARD';
+export type QuestionType = 'SINGLE' | 'MULTI' | 'TRUE_FALSE' | 'FLASHCARD';
 
 export interface QuestionOption {
-  key: string; // e.g. "A", "B", "C", "D"
+  key: string; // e.g. "A", "B", "C", "D" or "TRUE", "FALSE"
   text: string;
 }
 
@@ -86,8 +86,8 @@ export interface Question {
   user_id: string;
   type: QuestionType;
   content: string; // Front of flashcard or Question stem
-  options?: QuestionOption[]; // SINGLE / MULTI
-  correct?: string[]; // array of keys like ["A"] or ["A", "C"]
+  options?: QuestionOption[]; // SINGLE / MULTI / TRUE_FALSE
+  correct?: string[]; // array of keys like ["A"], ["A", "C"], or ["TRUE"]
   answer_content?: string | null; // Back of Flashcard (ADD-04 mandatory)
   explanation: string;
   topics: string[]; // topic IDs
