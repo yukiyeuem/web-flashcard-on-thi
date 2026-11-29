@@ -136,6 +136,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mock_one_in_progress_per_user
 ON mock_attempts(user_id)
 WHERE status = 'IN_PROGRESS';
 
+-- 9. Bảng Phiên đăng nhập máy chủ (UserSessions)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'USER',
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_email ON user_sessions(email, expires_at);
+
+-- 10. Bảng Đồng bộ dữ liệu đa thiết bị theo tài khoản (UserSyncState)
+CREATE TABLE IF NOT EXISTS user_sync_state (
+  email TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- ==============================================================================
 -- DỮ LIỆU KHỞI TẠO (SEED DATA)
 -- Quản trị viên duy nhất: huyhoangpham387@gmail.com

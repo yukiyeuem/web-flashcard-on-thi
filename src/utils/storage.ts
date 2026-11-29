@@ -4,6 +4,7 @@
 
 import {
   AuditLog,
+  CloudSyncStatus,
   DuplicateStrategy,
   Exam,
   IntermediateQuestion,
@@ -29,12 +30,432 @@ const STORAGE_KEYS = {
   STUDY_SESSIONS: 'certflash_study_sessions_v1',
   MOCK_ATTEMPTS: 'certflash_mock_attempts_v1',
   AUDIT_LOGS: 'certflash_audit_logs_v1',
-  OTP_CODES: 'certflash_otp_codes_v1'
+  OTP_CODES: 'certflash_otp_codes_v1',
+  DELETED_IDS: 'certflash_deleted_ids_v1'
 };
 
+interface DeletedIdsMap {
+  exams: Record<string, number>;
+  topics: Record<string, number>;
+  questions: Record<string, number>;
+}
+
+interface CloudSyncPayload {
+  exams: Exam[];
+  topics: Topic[];
+  questions: Question[];
+  progress: QuestionProgress[];
+  mockAttempts: MockAttempt[];
+  deletedIds?: DeletedIdsMap;
+}
+
+export interface CloudSyncState {
+  status: CloudSyncStatus;
+  lastSyncedAt: number | null;
+  error?: string | null;
+}
+
+// Keep bearer session token strictly in JS memory (never localStorage/sessionStorage).
+// Persistent reloads rely on the server-issued HttpOnly cf_session cookie.
+let memorySessionToken: string | null = null;
+
 class StorageService {
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncInFlight = false;
+  private syncListeners = new Set<(state: CloudSyncState) => void>();
+  private cloudState: CloudSyncState = { status: 'IDLE', lastSyncedAt: null, error: null };
+
   constructor() {
     this.init();
+  }
+
+  public getCloudSyncState(): CloudSyncState {
+    return this.cloudState;
+  }
+
+  public subscribeCloudSync(listener: (state: CloudSyncState) => void): () => void {
+    this.syncListeners.add(listener);
+    listener(this.cloudState);
+    return () => {
+      this.syncListeners.delete(listener);
+    };
+  }
+
+  private emitCloudState(next: Partial<CloudSyncState>) {
+    this.cloudState = { ...this.cloudState, ...next };
+    this.syncListeners.forEach(fn => fn(this.cloudState));
+  }
+
+  private buildApiHeaders(includeJson = true): Record<string, string> {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'CertFlash'
+    };
+    if (includeJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (memorySessionToken) {
+      headers['Authorization'] = `Bearer ${memorySessionToken}`;
+    }
+    return headers;
+  }
+
+  private getDeletedIdsMap(userId: string): DeletedIdsMap {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DELETED_IDS);
+      const all: Record<string, DeletedIdsMap> = raw ? JSON.parse(raw) : {};
+      const entry = all[userId];
+      return {
+        exams: entry?.exams && typeof entry.exams === 'object' ? { ...entry.exams } : {},
+        topics: entry?.topics && typeof entry.topics === 'object' ? { ...entry.topics } : {},
+        questions: entry?.questions && typeof entry.questions === 'object' ? { ...entry.questions } : {}
+      };
+    } catch {
+      return { exams: {}, topics: {}, questions: {} };
+    }
+  }
+
+  private saveDeletedIdsMap(userId: string, map: DeletedIdsMap) {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DELETED_IDS);
+      const all: Record<string, DeletedIdsMap> = raw ? JSON.parse(raw) : {};
+      all[userId] = map;
+      localStorage.setItem(STORAGE_KEYS.DELETED_IDS, JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors for tombstones
+    }
+  }
+
+  private markDeleted(userId: string, kind: keyof DeletedIdsMap, ids: string[], timestamp = Date.now()) {
+    if (!ids.length) return;
+    const map = this.getDeletedIdsMap(userId);
+    ids.forEach(id => {
+      map[kind][id] = Math.max(map[kind][id] || 0, timestamp);
+    });
+    this.saveDeletedIdsMap(userId, map);
+  }
+
+  private clearDeleted(userId: string, kind: keyof DeletedIdsMap, id: string) {
+    const map = this.getDeletedIdsMap(userId);
+    if (map[kind][id]) {
+      delete map[kind][id];
+      this.saveDeletedIdsMap(userId, map);
+    }
+  }
+
+  private getUserCloudPayload(userId: string): CloudSyncPayload {
+    const allTopics: Topic[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.TOPICS) || '[]');
+    return {
+      exams: this.getExams(userId),
+      topics: allTopics.filter(t => t.user_id === userId),
+      questions: this.getQuestionsByExam('', userId),
+      progress: this.getProgressList(userId),
+      mockAttempts: this.getMockAttempts(userId),
+      deletedIds: this.getDeletedIdsMap(userId)
+    };
+  }
+
+  private replaceUserCollections(userId: string, payload: CloudSyncPayload) {
+    const otherExams = (JSON.parse(localStorage.getItem(STORAGE_KEYS.EXAMS) || '[]') as Exam[]).filter(
+      e => e.user_id !== userId
+    );
+    localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify([...otherExams, ...payload.exams]));
+
+    const otherTopics = (JSON.parse(localStorage.getItem(STORAGE_KEYS.TOPICS) || '[]') as Topic[]).filter(
+      t => t.user_id !== userId
+    );
+    localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify([...otherTopics, ...payload.topics]));
+
+    const otherQuestions = (JSON.parse(localStorage.getItem(STORAGE_KEYS.QUESTIONS) || '[]') as Question[]).filter(
+      q => q.user_id !== userId
+    );
+    localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify([...otherQuestions, ...payload.questions]));
+
+    const otherProgress = (JSON.parse(localStorage.getItem(STORAGE_KEYS.PROGRESS) || '[]') as QuestionProgress[]).filter(
+      p => p.user_id !== userId
+    );
+    localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify([...otherProgress, ...payload.progress]));
+
+    const otherAttempts = (JSON.parse(localStorage.getItem(STORAGE_KEYS.MOCK_ATTEMPTS) || '[]') as MockAttempt[]).filter(
+      a => a.user_id !== userId
+    );
+    localStorage.setItem(STORAGE_KEYS.MOCK_ATTEMPTS, JSON.stringify([...otherAttempts, ...payload.mockAttempts]));
+
+    if (payload.deletedIds) {
+      this.saveDeletedIdsMap(userId, payload.deletedIds);
+    }
+  }
+
+  private mergeDeletedIds(localMap: DeletedIdsMap, remoteMap?: DeletedIdsMap): DeletedIdsMap {
+    const merged: DeletedIdsMap = {
+      exams: { ...localMap.exams },
+      topics: { ...localMap.topics },
+      questions: { ...localMap.questions }
+    };
+    if (!remoteMap) return merged;
+
+    (['exams', 'topics', 'questions'] as const).forEach(kind => {
+      const src = remoteMap[kind];
+      if (!src || typeof src !== 'object') return;
+      Object.entries(src).forEach(([id, ts]) => {
+        if (typeof ts === 'number') {
+          merged[kind][id] = Math.max(merged[kind][id] || 0, ts);
+        }
+      });
+    });
+
+    return merged;
+  }
+
+  private mergePayloads(userId: string, local: CloudSyncPayload, remote: CloudSyncPayload | null): CloudSyncPayload {
+    if (!remote) {
+      return {
+        exams: local.exams.map(e => ({ ...e, user_id: userId })),
+        topics: local.topics.map(t => ({ ...t, user_id: userId })),
+        questions: local.questions.map(q => ({ ...q, user_id: userId })),
+        progress: local.progress.map(p => ({ ...p, user_id: userId })),
+        mockAttempts: local.mockAttempts.map(a => ({ ...a, user_id: userId })),
+        deletedIds: local.deletedIds || this.getDeletedIdsMap(userId)
+      };
+    }
+
+    const deletedIds = this.mergeDeletedIds(
+      local.deletedIds || { exams: {}, topics: {}, questions: {} },
+      remote.deletedIds
+    );
+
+    // 1. Merge Exams by ID & updated_at
+    const examMap = new Map<string, Exam>();
+    [...remote.exams, ...local.exams].forEach(item => {
+      if (!item?.id) return;
+      const normalized: Exam = { ...item, user_id: userId };
+      const deletedAt = deletedIds.exams[normalized.id] || 0;
+      const itemTs = normalized.updated_at || normalized.created_at || 0;
+      if (deletedAt > itemTs) return;
+
+      const prev = examMap.get(normalized.id);
+      if (!prev || itemTs >= (prev.updated_at || prev.created_at || 0)) {
+        examMap.set(normalized.id, normalized);
+      }
+    });
+    const exams = Array.from(examMap.values());
+    const validExamIds = new Set(exams.map(e => e.id));
+
+    // 2. Merge Topics by ID & updated_at
+    const topicMap = new Map<string, Topic>();
+    [...remote.topics, ...local.topics].forEach(item => {
+      if (!item?.id) return;
+      const normalized: Topic = { ...item, user_id: userId };
+      const deletedAt = Math.max(deletedIds.topics[normalized.id] || 0, deletedIds.exams[normalized.exam_id] || 0);
+      const itemTs = normalized.updated_at || 0;
+      if (deletedAt > itemTs) return;
+      if (!validExamIds.has(normalized.exam_id)) return;
+
+      const prev = topicMap.get(normalized.id);
+      if (!prev || itemTs >= (prev.updated_at || 0)) {
+        topicMap.set(normalized.id, normalized);
+      }
+    });
+    const topics = Array.from(topicMap.values());
+
+    // 3. Merge Questions by ID & updated_at / version
+    const questionMap = new Map<string, Question>();
+    [...remote.questions, ...local.questions].forEach(item => {
+      if (!item?.id) return;
+      const normalized: Question = { ...item, user_id: userId };
+      const deletedAt = Math.max(deletedIds.questions[normalized.id] || 0, deletedIds.exams[normalized.exam_id] || 0);
+      const itemTs = normalized.updated_at || normalized.created_at || 0;
+      if (deletedAt > itemTs) return;
+      if (!validExamIds.has(normalized.exam_id)) return;
+
+      const prev = questionMap.get(normalized.id);
+      if (
+        !prev ||
+        itemTs > (prev.updated_at || prev.created_at || 0) ||
+        (itemTs === (prev.updated_at || prev.created_at || 0) && (normalized.version || 0) >= (prev.version || 0))
+      ) {
+        questionMap.set(normalized.id, normalized);
+      }
+    });
+    const questions = Array.from(questionMap.values());
+
+    // 4. Merge SM-2 QuestionProgress by question_id & last_reviewed_at
+    const progressMap = new Map<string, QuestionProgress>();
+    [...remote.progress, ...local.progress].forEach(item => {
+      if (!item?.question_id) return;
+      const normalized: QuestionProgress = { ...item, user_id: userId };
+      if (deletedIds.exams[normalized.exam_id] || deletedIds.questions[normalized.question_id]) return;
+
+      const prev = progressMap.get(normalized.question_id);
+      if (!prev || (normalized.last_reviewed_at || 0) >= (prev.last_reviewed_at || 0)) {
+        progressMap.set(normalized.question_id, normalized);
+      }
+    });
+    const progress = Array.from(progressMap.values());
+
+    // 5. Merge MockAttempts by ID & version / submitted_at
+    const attemptMap = new Map<string, MockAttempt>();
+    [...remote.mockAttempts, ...local.mockAttempts].forEach(item => {
+      if (!item?.id) return;
+      const normalized: MockAttempt = { ...item, user_id: userId };
+      const prev = attemptMap.get(normalized.id);
+      if (!prev) {
+        attemptMap.set(normalized.id, normalized);
+        return;
+      }
+      const prevScore = (prev.submitted_at || 0) + (prev.version || 0);
+      const nextScore = (normalized.submitted_at || 0) + (normalized.version || 0);
+      if (
+        (normalized.status !== 'IN_PROGRESS' && prev.status === 'IN_PROGRESS') ||
+        nextScore >= prevScore
+      ) {
+        attemptMap.set(normalized.id, normalized);
+      }
+    });
+    const mockAttempts = Array.from(attemptMap.values()).sort((a, b) => (b.started_at || 0) - (a.started_at || 0));
+
+    return { exams, topics, questions, progress, mockAttempts, deletedIds };
+  }
+
+  public scheduleCloudPush(userId: string) {
+    const current = this.getCurrentUser();
+    if (!current || current.id !== userId) return;
+    if (this.cloudState.status === 'NEEDS_REAUTH') return;
+
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      this.pushToCloud(userId).catch(() => {});
+    }, 400);
+  }
+
+  public async pushToCloud(userId: string): Promise<boolean> {
+    const current = this.getCurrentUser();
+    if (!current || current.id !== userId) return false;
+
+    const payload = this.getUserCloudPayload(userId);
+    try {
+      this.emitCloudState({ status: 'SYNCING', error: null });
+      const res = await fetch('/api/sync', {
+        method: 'POST',
+        credentials: 'include',
+        headers: this.buildApiHeaders(true),
+        body: JSON.stringify({ data: payload })
+      });
+
+      if (res.status === 401) {
+        this.emitCloudState({ status: 'NEEDS_REAUTH', error: null });
+        return false;
+      }
+      if (!res.ok) {
+        this.emitCloudState({ status: 'OFFLINE', error: `Sync HTTP ${res.status}` });
+        return false;
+      }
+
+      const body: any = await res.json().catch(() => ({}));
+      this.emitCloudState({
+        status: 'SYNCED',
+        lastSyncedAt: body.updatedAt || Date.now(),
+        error: null
+      });
+      return true;
+    } catch {
+      this.emitCloudState({ status: 'OFFLINE', error: 'Không thể kết nối máy chủ đồng bộ.' });
+      return false;
+    }
+  }
+
+  /**
+   * Pull cloud snapshot from Cloudflare D1, merge safely without data loss,
+   * and push merged changes back to D1 if local had newer/unpushed data.
+   */
+  public async syncWithCloud(user: User): Promise<{ status: CloudSyncStatus; changed: boolean }> {
+    if (!user?.id) return { status: 'IDLE', changed: false };
+    if (this.syncInFlight) {
+      return { status: this.cloudState.status, changed: false };
+    }
+
+    this.syncInFlight = true;
+    this.emitCloudState({ status: 'SYNCING', error: null });
+
+    try {
+      const res = await fetch('/api/sync', {
+        method: 'GET',
+        credentials: 'include',
+        headers: this.buildApiHeaders(false)
+      });
+
+      if (res.status === 401) {
+        this.emitCloudState({ status: 'NEEDS_REAUTH', error: null });
+        return { status: 'NEEDS_REAUTH', changed: false };
+      }
+
+      if (res.status === 404 || res.status === 503 || !res.ok) {
+        this.emitCloudState({ status: 'OFFLINE', error: null });
+        return { status: 'OFFLINE', changed: false };
+      }
+
+      const body: any = await res.json().catch(() => null);
+      if (!body || !body.cloudEnabled) {
+        this.emitCloudState({ status: 'OFFLINE', error: null });
+        return { status: 'OFFLINE', changed: false };
+      }
+
+      const remoteData: CloudSyncPayload | null = body.hasData && body.data ? body.data : null;
+      const localBefore = this.getUserCloudPayload(user.id);
+      const localJsonBefore = JSON.stringify(localBefore);
+      const remoteJson = remoteData ? JSON.stringify(remoteData) : '';
+
+      const merged = this.mergePayloads(user.id, localBefore, remoteData);
+      const mergedJson = JSON.stringify(merged);
+      const localChanged = mergedJson !== localJsonBefore;
+
+      if (localChanged) {
+        this.replaceUserCollections(user.id, merged);
+      }
+
+      const localHasAnyData =
+        merged.exams.length > 0 ||
+        merged.topics.length > 0 ||
+        merged.questions.length > 0 ||
+        merged.progress.length > 0 ||
+        merged.mockAttempts.length > 0;
+
+      // Push merged snapshot up to D1 if cloud was empty (with local data) or merged differs from remote
+      const shouldPushToCloud =
+        (!remoteData && localHasAnyData) || (remoteData !== null && mergedJson !== remoteJson);
+
+      if (shouldPushToCloud) {
+        const pushRes = await fetch('/api/sync', {
+          method: 'POST',
+          credentials: 'include',
+          headers: this.buildApiHeaders(true),
+          body: JSON.stringify({ data: merged })
+        });
+        if (pushRes.ok) {
+          const pushBody: any = await pushRes.json().catch(() => ({}));
+          this.emitCloudState({
+            status: 'SYNCED',
+            lastSyncedAt: pushBody.updatedAt || Date.now(),
+            error: null
+          });
+          return { status: 'SYNCED', changed: localChanged };
+        }
+      }
+
+      this.emitCloudState({
+        status: 'SYNCED',
+        lastSyncedAt: body.updatedAt || Date.now(),
+        error: null
+      });
+      return { status: 'SYNCED', changed: localChanged };
+    } catch {
+      this.emitCloudState({ status: 'OFFLINE', error: null });
+      return { status: 'OFFLINE', changed: false };
+    } finally {
+      this.syncInFlight = false;
+    }
   }
 
   private init() {
@@ -219,12 +640,52 @@ class StorageService {
     }
   }
 
+  public upsertUser(incoming: User): User {
+    const users = this.getUsers();
+    const normEmail = incoming.email.trim().toLowerCase();
+    const idx = users.findIndex(u => u.email.toLowerCase() === normEmail);
+    const merged: User =
+      idx >= 0
+        ? {
+            ...users[idx],
+            ...incoming,
+            email: normEmail,
+            created_at: users[idx].created_at || incoming.created_at || Date.now()
+          }
+        : {
+            ...incoming,
+            email: normEmail,
+            created_at: incoming.created_at || Date.now()
+          };
+
+    if (idx >= 0) {
+      users[idx] = merged;
+    } else {
+      users.push(merged);
+    }
+    this.saveUsers(users);
+    return merged;
+  }
+
   public setCurrentUser(user: User) {
     localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
   }
 
   public logout() {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    const headers = this.buildApiHeaders(false);
+    memorySessionToken = null;
     localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+    this.emitCloudState({ status: 'IDLE', lastSyncedAt: null, error: null });
+
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers
+    }).catch(() => {});
   }
 
   /**
@@ -288,35 +749,35 @@ class StorageService {
   }
 
   /**
-   * Request OTP with Cloudflare & Resend integration (Strict - No client bypass)
+   * Request OTP with Cloudflare D1 & Resend integration (Strict - Server-side API key only)
    */
   public async requestOtpWithResend(
     email: string,
-    purpose: OtpPurpose,
-    customApiKey?: string
-  ): Promise<{ emailSent: boolean; message: string; errorDetail?: string }> {
+    purpose: OtpPurpose
+  ): Promise<{ emailSent: boolean; message: string; errorDetail?: string; serverManaged?: boolean }> {
     const normalizedEmail = email.trim().toLowerCase();
     const local = this.requestOtp(normalizedEmail, purpose);
     let emailSent = false;
     let message = '';
     let errorDetail: string | undefined = undefined;
-    const apiKey = (customApiKey || localStorage.getItem('certflash_resend_api_key') || '').trim();
+    let serverManaged = false;
 
     try {
       const res = await fetch('/api/auth/otp/request', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: this.buildApiHeaders(true),
         body: JSON.stringify({
           email: normalizedEmail,
           purpose,
-          code: local.code, // Synchronize exact code with backend
-          resendApiKey: apiKey
+          code: local.code
         })
       });
 
       if (res.ok) {
         const data: any = await res.json();
         emailSent = !!data.emailSent;
+        serverManaged = !!data.serverManaged;
         errorDetail = data.errorDetail;
         message = data.message || '';
       } else {
@@ -329,11 +790,83 @@ class StorageService {
 
     return {
       emailSent,
+      serverManaged,
       errorDetail,
-      message: message || (emailSent 
-        ? `Đã gửi mã OTP đến ${normalizedEmail} qua Resend.` 
+      message: message || (emailSent
+        ? `Đã gửi mã OTP đến ${normalizedEmail} qua Resend.`
         : `Chưa gửi được mail qua Resend.`)
     };
+  }
+
+  /**
+   * Verify OTP with Cloudflare D1 server (establishes HttpOnly session cookie + in-memory token)
+   */
+  public async verifyOtpWithServer(
+    email: string,
+    code: string,
+    purpose: OtpPurpose
+  ): Promise<{ user: User; cloudEnabled: boolean }> {
+    const normalizedEmail = email.trim().toLowerCase();
+    const trimmedCode = code.trim();
+
+    let res: Response | null = null;
+    try {
+      res = await fetch('/api/auth/otp/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers: this.buildApiHeaders(true),
+        body: JSON.stringify({
+          email: normalizedEmail,
+          code: trimmedCode,
+          purpose
+        })
+      });
+    } catch {
+      res = null;
+    }
+
+    // If backend endpoint is reachable, treat it as the authoritative verifier
+    if (res && res.status !== 404) {
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Mã OTP không hợp lệ hoặc đã hết hạn.');
+      }
+
+      if (typeof data.sessionToken === 'string' && data.sessionToken.length > 0) {
+        memorySessionToken = data.sessionToken;
+      }
+
+      const now = Date.now();
+      const serverUser: User = {
+        id: data.user?.id || (normalizedEmail === 'huyhoangpham387@gmail.com' ? 'user-admin-huyhoang' : `user-${normalizedEmail.replace(/[^a-z0-9]/g, '_').slice(0, 48)}`),
+        email: normalizedEmail,
+        name: data.user?.name || normalizedEmail.split('@')[0],
+        role: data.user?.role === 'ADMIN' ? 'ADMIN' : 'USER',
+        status: data.user?.status || 'ACTIVE',
+        email_verified_at: data.user?.email_verified_at || now,
+        created_at: now,
+        last_login_at: now
+      };
+
+      const savedUser = this.upsertUser(serverUser);
+      if (purpose === 'LOGIN') {
+        this.setCurrentUser(savedUser);
+      }
+      return { user: savedUser, cloudEnabled: Boolean(data.cloudEnabled) };
+    }
+
+    // Local preview fallback (only when /api/auth/otp/verify is absent)
+    this.verifyOtp(normalizedEmail, trimmedCode, purpose);
+    const existing = this.getUsers().find(u => u.email.toLowerCase() === normalizedEmail);
+    if (!existing) {
+      throw new Error('Không tìm thấy tài khoản tương ứng.');
+    }
+    existing.last_login_at = Date.now();
+    const saved = this.upsertUser(existing);
+    if (purpose === 'LOGIN') {
+      this.setCurrentUser(saved);
+    }
+    return { user: saved, cloudEnabled: false };
   }
 
   /**
@@ -420,8 +953,8 @@ class StorageService {
   /**
    * Complete email verification: moves to PENDING for admin approval (BR-20)
    */
-  public completeEmailVerification(email: string, code: string): User {
-    this.verifyOtp(email, code, 'VERIFY_EMAIL');
+  public async completeEmailVerification(email: string, code: string): Promise<User> {
+    await this.verifyOtpWithServer(email, code, 'VERIFY_EMAIL');
     const users = this.getUsers();
     const normalizedEmail = email.trim().toLowerCase();
     const userIndex = users.findIndex(u => u.email.toLowerCase() === normalizedEmail);
@@ -544,10 +1077,13 @@ class StorageService {
     }
 
     localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(all));
+    this.clearDeleted(userId, 'exams', updated.id);
+    this.scheduleCloudPush(userId);
     return updated;
   }
 
   public deleteExam(examId: string, userId: string): void {
+    const now = Date.now();
     const allExams: Exam[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.EXAMS) || '[]');
     localStorage.setItem(
       STORAGE_KEYS.EXAMS,
@@ -555,12 +1091,14 @@ class StorageService {
     );
 
     const allTopics: Topic[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.TOPICS) || '[]');
+    const removedTopicIds = allTopics.filter(t => t.exam_id === examId && t.user_id === userId).map(t => t.id);
     localStorage.setItem(
       STORAGE_KEYS.TOPICS,
       JSON.stringify(allTopics.filter(t => !(t.exam_id === examId && t.user_id === userId)))
     );
 
     const allQuestions: Question[] = JSON.parse(localStorage.getItem(STORAGE_KEYS.QUESTIONS) || '[]');
+    const removedQuestionIds = allQuestions.filter(q => q.exam_id === examId && q.user_id === userId).map(q => q.id);
     localStorage.setItem(
       STORAGE_KEYS.QUESTIONS,
       JSON.stringify(allQuestions.filter(q => !(q.exam_id === examId && q.user_id === userId)))
@@ -571,6 +1109,11 @@ class StorageService {
       STORAGE_KEYS.PROGRESS,
       JSON.stringify(allProgress.filter(p => !(p.exam_id === examId && p.user_id === userId)))
     );
+
+    this.markDeleted(userId, 'exams', [examId], now);
+    this.markDeleted(userId, 'topics', removedTopicIds, now);
+    this.markDeleted(userId, 'questions', removedQuestionIds, now);
+    this.scheduleCloudPush(userId);
   }
 
   public getTopics(examId: string, userId: string): Topic[] {
@@ -582,12 +1125,13 @@ class StorageService {
   public saveTopic(topic: Topic, userId: string): Topic {
     const raw = localStorage.getItem(STORAGE_KEYS.TOPICS);
     const all: Topic[] = raw ? JSON.parse(raw) : [];
-    const index = all.findIndex(t => t.id === topic.id);
+    const index = all.findIndex(t => t.id === topic.id && t.user_id === userId);
 
-    const updated = {
+    const updated: Topic = {
       ...topic,
       user_id: userId,
-      id: topic.id || 'topic-' + Date.now()
+      id: topic.id || 'topic-' + Date.now(),
+      updated_at: Date.now()
     };
 
     if (index >= 0) {
@@ -597,6 +1141,8 @@ class StorageService {
     }
 
     localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify(all));
+    this.clearDeleted(userId, 'topics', updated.id);
+    this.scheduleCloudPush(userId);
     return updated;
   }
 
@@ -604,13 +1150,13 @@ class StorageService {
    * Delete Topic with BR-36 Impact notice
    */
   public deleteTopic(topicId: string, userId: string): { affectedQuestions: number } {
+    const now = Date.now();
     const topicsRaw = localStorage.getItem(STORAGE_KEYS.TOPICS);
     const topics: Topic[] = topicsRaw ? JSON.parse(topicsRaw) : [];
-    const filteredTopics = topics.filter(t => t.id !== topicId);
+    const filteredTopics = topics.filter(t => !(t.id === topicId && t.user_id === userId));
     localStorage.setItem(STORAGE_KEYS.TOPICS, JSON.stringify(filteredTopics));
 
     // Update affected questions (BR-34, BR-35: remove topic from question)
-    const questions = this.getQuestionsByExam('', userId); // get all user questions
     let affected = 0;
     const allQuestionsRaw = localStorage.getItem(STORAGE_KEYS.QUESTIONS);
     const allQuestions: Question[] = allQuestionsRaw ? JSON.parse(allQuestionsRaw) : [];
@@ -618,11 +1164,14 @@ class StorageService {
     allQuestions.forEach(q => {
       if (q.user_id === userId && q.topics.includes(topicId)) {
         q.topics = q.topics.filter(tid => tid !== topicId);
+        q.updated_at = now;
         affected++;
       }
     });
 
     localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(allQuestions));
+    this.markDeleted(userId, 'topics', [topicId], now);
+    this.scheduleCloudPush(userId);
     return { affectedQuestions: affected };
   }
 
@@ -715,6 +1264,8 @@ class StorageService {
     }
 
     localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(all));
+    this.clearDeleted(userId, 'questions', updated.id);
+    this.scheduleCloudPush(userId);
     return updated;
   }
 
@@ -723,6 +1274,8 @@ class StorageService {
     const all: Question[] = raw ? JSON.parse(raw) : [];
     const filtered = all.filter(q => !(q.id === questionId && (q.user_id === userId || q.source === 'PRESET')));
     localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(filtered));
+    this.markDeleted(userId, 'questions', [questionId]);
+    this.scheduleCloudPush(userId);
   }
 
   /**
@@ -731,10 +1284,12 @@ class StorageService {
   public clearExamQuestions(examId: string, userId: string): number {
     const raw = localStorage.getItem(STORAGE_KEYS.QUESTIONS);
     const all: Question[] = raw ? JSON.parse(raw) : [];
-    const initialCount = all.length;
-    const filtered = all.filter(q => q.exam_id !== examId);
+    const removedIds = all.filter(q => q.exam_id === examId && q.user_id === userId).map(q => q.id);
+    const filtered = all.filter(q => !(q.exam_id === examId && q.user_id === userId));
     localStorage.setItem(STORAGE_KEYS.QUESTIONS, JSON.stringify(filtered));
-    return initialCount - filtered.length;
+    this.markDeleted(userId, 'questions', removedIds);
+    this.scheduleCloudPush(userId);
+    return removedIds.length;
   }
 
   /**
@@ -803,6 +1358,7 @@ class StorageService {
     }
 
     localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(all));
+    this.scheduleCloudPush(userId);
     return updated;
   }
 
@@ -863,9 +1419,10 @@ class StorageService {
       items
     };
 
-    const all = this.getMockAttempts(userId);
+    const all = JSON.parse(localStorage.getItem(STORAGE_KEYS.MOCK_ATTEMPTS) || '[]') as MockAttempt[];
     all.unshift(newAttempt);
     localStorage.setItem(STORAGE_KEYS.MOCK_ATTEMPTS, JSON.stringify(all));
+    this.scheduleCloudPush(userId);
 
     return newAttempt;
   }
@@ -881,7 +1438,7 @@ class StorageService {
     isFlagged: boolean,
     expectedVersion: number
   ): { success: boolean; currentVersion: number; deadlineReached?: boolean } {
-    const all = this.getMockAttempts(userId);
+    const all = JSON.parse(localStorage.getItem(STORAGE_KEYS.MOCK_ATTEMPTS) || '[]') as MockAttempt[];
     const attempt = all.find(a => a.id === attemptId && a.user_id === userId);
 
     if (!attempt) throw new Error('Không tìm thấy bài thi.');
@@ -909,6 +1466,7 @@ class StorageService {
     attempt.version += 1;
 
     localStorage.setItem(STORAGE_KEYS.MOCK_ATTEMPTS, JSON.stringify(all));
+    this.scheduleCloudPush(userId);
     return { success: true, currentVersion: item.version };
   }
 
@@ -916,7 +1474,7 @@ class StorageService {
    * Submit and Grade Mock Exam (ADD-12 Idempotent)
    */
   public submitMockExam(userId: string, attemptId: string): MockAttempt {
-    const all = this.getMockAttempts(userId);
+    const all = JSON.parse(localStorage.getItem(STORAGE_KEYS.MOCK_ATTEMPTS) || '[]') as MockAttempt[];
     const attempt = all.find(a => a.id === attemptId && a.user_id === userId);
 
     if (!attempt) throw new Error('Không tìm thấy bài thi.');
@@ -980,15 +1538,17 @@ class StorageService {
     });
 
     localStorage.setItem(STORAGE_KEYS.MOCK_ATTEMPTS, JSON.stringify(all));
+    this.scheduleCloudPush(userId);
     return attempt;
   }
 
   public abandonMockExam(userId: string, attemptId: string) {
-    const all = this.getMockAttempts(userId);
+    const all = JSON.parse(localStorage.getItem(STORAGE_KEYS.MOCK_ATTEMPTS) || '[]') as MockAttempt[];
     const attempt = all.find(a => a.id === attemptId && a.user_id === userId);
     if (attempt) {
       attempt.status = 'ABANDONED';
       localStorage.setItem(STORAGE_KEYS.MOCK_ATTEMPTS, JSON.stringify(all));
+      this.scheduleCloudPush(userId);
     }
   }
 

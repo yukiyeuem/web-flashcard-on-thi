@@ -17,7 +17,8 @@ import {
   KeyRound,
   Plus,
   Edit3,
-  Trash2
+  Trash2,
+  RefreshCw
 } from 'lucide-react';
 import { Exam, MockAttempt, Topic, User } from '../types';
 
@@ -39,6 +40,8 @@ interface NavbarProps {
   allUsers: User[];
   activeMockAttempt: MockAttempt | null;
   onResumeMock: () => void;
+  onSyncNow?: () => void;
+  isSyncing?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -58,7 +61,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout,
   allUsers,
   activeMockAttempt,
-  onResumeMock
+  onResumeMock,
+  onSyncNow,
+  isSyncing = false
 }) => {
   const [showUserDropdown, setShowUserDropdown] = React.useState(false);
   const [showExamDropdown, setShowExamDropdown] = React.useState(false);
@@ -454,6 +459,19 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                   {/* Account Actions */}
                   <div className="pt-3 space-y-1.5">
+                    {onSyncNow && (
+                      <button
+                        onClick={() => {
+                          onSyncNow();
+                          setShowUserDropdown(false);
+                        }}
+                        disabled={isSyncing}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs font-semibold text-cyan-300 hover:bg-cyan-950/40 flex items-center gap-2.5 transition cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-4 h-4 text-cyan-400 ${isSyncing ? 'animate-spin' : ''}`} />
+                        <span>{isSyncing ? 'Đang đồng bộ dữ liệu...' : 'Đồng bộ dữ liệu đám mây ngay'}</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         onOpenAccountSettings();

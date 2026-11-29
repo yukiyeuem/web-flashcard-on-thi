@@ -71,7 +71,10 @@ export interface Topic {
   name: string;
   description?: string;
   color?: string;
+  updated_at?: number;
 }
+
+export type CloudSyncStatus = 'IDLE' | 'SYNCING' | 'SYNCED' | 'NEEDS_REAUTH' | 'OFFLINE';
 
 export type QuestionType = 'SINGLE' | 'MULTI' | 'TRUE_FALSE' | 'FLASHCARD';
 

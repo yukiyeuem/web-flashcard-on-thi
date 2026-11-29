@@ -7,11 +7,12 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (user: User) => void;
+  initialEmail?: string;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess, initialEmail }) => {
   const [mode, setMode] = useState<'LOGIN' | 'REGISTER' | 'VERIFY_REGISTER_OTP' | 'VERIFY_LOGIN_OTP'>('LOGIN');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail || '');
   const [name, setName] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [isEmailSent, setIsEmailSent] = useState(false);
@@ -24,13 +25,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
   useEffect(() => {
     if (isOpen) {
       setMode('LOGIN');
+      if (initialEmail) {
+        setEmail(initialEmail);
+      }
       setOtpCode('');
       setError(null);
       setInfo(null);
       setIsEmailSent(false);
       setErrorDetail(null);
     }
-  }, [isOpen]);
+  }, [isOpen, initialEmail]);
 
   if (!isOpen) return null;
 
@@ -65,14 +69,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     }
   };
 
-  const handleVerifyRegisterOtp = (e: React.FormEvent) => {
+  const handleVerifyRegisterOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfo(null);
 
     try {
       setLoading(true);
-      storage.completeEmailVerification(email, otpCode);
+      await storage.completeEmailVerification(email, otpCode);
       setInfo('✓ Xác minh Gmail thành công! Tài khoản của bạn hiện ở trạng thái CHỜ DUYỆT (PENDING). Quản trị viên sẽ phê duyệt trước khi bạn có thể đăng nhập.');
       setTimeout(() => {
         onClose();
@@ -90,32 +94,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     setInfo(null);
 
     const normEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+      setError('Địa chỉ email không hợp lệ.');
+      return;
+    }
+
     const users = storage.getUsers();
     const user = users.find(u => u.email.toLowerCase() === normEmail);
 
-    if (!user) {
-      setError('Email này chưa được đăng ký trong hệ thống. Vui lòng chuyển sang tab Đăng ký.');
-      return;
-    }
+    if (user) {
+      if (user.status === 'PENDING_VERIFICATION') {
+        setError('Tài khoản chưa hoàn tất xác minh email. Vui lòng đăng ký lại để nhận mã xác minh.');
+        return;
+      }
 
-    if (user.status === 'PENDING_VERIFICATION') {
-      setError('Tài khoản chưa hoàn tất xác minh email. Vui lòng đăng ký lại để nhận mã xác minh.');
-      return;
-    }
+      if (user.status === 'PENDING') {
+        setError('Tài khoản đã xác minh email nhưng đang CHỜ ADMIN DUYỆT. Vui lòng liên hệ quản trị viên.');
+        return;
+      }
 
-    if (user.status === 'PENDING') {
-      setError('Tài khoản đã xác minh email nhưng đang CHỜ ADMIN DUYỆT. Vui lòng liên hệ quản trị viên.');
-      return;
-    }
+      if (user.status === 'REJECTED') {
+        setError('Yêu cầu tài khoản của bạn đã bị Quản trị viên từ chối.');
+        return;
+      }
 
-    if (user.status === 'REJECTED') {
-      setError('Yêu cầu tài khoản của bạn đã bị Quản trị viên từ chối.');
-      return;
-    }
-
-    if (user.status === 'BLOCKED') {
-      setError('Tài khoản của bạn đang bị khóa vì vi phạm chính sách bảo mật.');
-      return;
+      if (user.status === 'BLOCKED') {
+        setError('Tài khoản của bạn đang bị khóa vì vi phạm chính sách bảo mật.');
+        return;
+      }
     }
 
     try {
@@ -165,27 +171,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     }
   };
 
-  const handleVerifyLoginOtp = (e: React.FormEvent) => {
+  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfo(null);
 
     try {
       setLoading(true);
-      // Strictly verify code received via email
-      storage.verifyOtp(email, otpCode, 'LOGIN');
+      // Verify OTP authoritatively with Cloudflare D1 backend and create server session
+      const { user } = await storage.verifyOtpWithServer(email, otpCode, 'LOGIN');
 
-      // Sync consume on backend if Worker/D1 is active
-      fetch('/api/auth/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), code: otpCode.trim(), purpose: 'LOGIN' })
-      }).catch(() => {});
+      // Immediately pull & merge cloud data (and push existing local data if cloud is empty)
+      await storage.syncWithCloud(user);
 
-      const users = storage.getUsers();
-      const user = users.find(u => u.email.toLowerCase() === email.trim().toLowerCase())!;
-      user.last_login_at = Date.now();
-      storage.setCurrentUser(user);
       onSuccess(user);
       onClose();
     } catch (err: any) {
@@ -477,7 +475,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
               disabled={loading || otpCode.length !== 6}
               className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-extrabold text-sm rounded-xl transition flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 cursor-pointer"
             >
-              <span>Xác thực & Vào ứng dụng ngay</span>
+              <span>{loading ? 'Đang xác thực & đồng bộ dữ liệu...' : 'Xác thực & Vào ứng dụng ngay'}</span>
               <CheckCircle2 className="w-4 h-4" />
             </button>
 

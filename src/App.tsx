@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 import { QuestionManager } from './components/QuestionManager';
@@ -15,8 +15,8 @@ import { AuthModal } from './components/AuthModal';
 import { ImportModal } from './components/ImportModal';
 import { AccountSettingsModal } from './components/AccountSettingsModal';
 import { Exam, MockAttempt, Question, Topic, User } from './types';
-import { storage } from './utils/storage';
-import { KeyRound, Sparkles, ShieldCheck, BookOpen, Clock, BrainCircuit, Upload, FileText, Plus, X } from 'lucide-react';
+import { CloudSyncState, storage } from './utils/storage';
+import { KeyRound, Sparkles, BookOpen, Plus, X, CloudUpload } from 'lucide-react';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => storage.getCurrentUser());
@@ -33,8 +33,14 @@ export default function App() {
 
   // Modals state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authInitialEmail, setAuthInitialEmail] = useState<string | undefined>(undefined);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isAccountSettingsOpen, setIsAccountSettingsOpen] = useState(false);
+
+  // Cloud sync state (Cloudflare D1 cross-device sync)
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(() => storage.getCloudSyncState());
+  const [dismissReauthBanner, setDismissReauthBanner] = useState(false);
+  const lastAutoSyncRef = useRef<number>(0);
 
   // Create / Edit Certificate (Exam) Modal
   const [isExamModalOpen, setIsExamModalOpen] = useState(false);
@@ -160,7 +166,47 @@ export default function App() {
   };
 
   useEffect(() => {
+    return storage.subscribeCloudSync(setCloudSyncState);
+  }, []);
+
+  const runCloudSync = async (user: User, opts: { force?: boolean; promptReauth?: boolean } = {}) => {
+    const now = Date.now();
+    if (!opts.force && now - lastAutoSyncRef.current < 15000) return;
+    lastAutoSyncRef.current = now;
+
+    const result = await storage.syncWithCloud(user);
+    if (result.changed) {
+      reloadData();
+    }
+    if (opts.promptReauth && result.status === 'NEEDS_REAUTH') {
+      setDismissReauthBanner(false);
+      setAuthInitialEmail(user.email);
+      setIsAuthModalOpen(true);
+    }
+  };
+
+  useEffect(() => {
     reloadData();
+    if (currentUser) {
+      setDismissReauthBanner(false);
+      runCloudSync(currentUser, { force: true, promptReauth: false });
+    }
+  }, [currentUser?.id]);
+
+  // Automatically pull latest changes when switching between PC and Phone tabs
+  useEffect(() => {
+    if (!currentUser) return;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        runCloudSync(currentUser, { force: false, promptReauth: false });
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
   }, [currentUser?.id]);
 
   useEffect(() => {
@@ -222,7 +268,10 @@ export default function App() {
           setActiveTab(tab);
           setViewingResultAttempt(null);
         }}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
+        onOpenAuth={() => {
+          setAuthInitialEmail(undefined);
+          setIsAuthModalOpen(true);
+        }}
         onOpenAccountSettings={() => setIsAccountSettingsOpen(true)}
         onSwitchUser={handleSwitchUser}
         onLogout={handleLogout}
@@ -232,10 +281,51 @@ export default function App() {
           setActiveTab('mock');
           setViewingResultAttempt(null);
         }}
+        onSyncNow={currentUser ? () => runCloudSync(currentUser, { force: true, promptReauth: true }) : undefined}
+        isSyncing={cloudSyncState.status === 'SYNCING'}
       />
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        {/* One-time action prompt when an existing PC browser session needs OTP verification to upload local data to Cloudflare D1 */}
+        {currentUser && cloudSyncState.status === 'NEEDS_REAUTH' && !dismissReauthBanner && (
+          <div className="mb-6 p-4 rounded-2xl bg-blue-500/10 border border-blue-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0 mt-0.5">
+                <CloudUpload className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white">
+                  Kích hoạt đồng bộ dữ liệu giữa Máy tính & Điện thoại
+                </div>
+                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                  Xác thực lại OTP 1 lần trên thiết bị này để đẩy toàn bộ dữ liệu hiện có của tài khoản <span className="font-mono text-blue-300">{currentUser.email}</span> lên Cloudflare D1 và tự động đồng bộ sang các thiết bị khác.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthInitialEmail(currentUser.email);
+                  setIsAuthModalOpen(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition cursor-pointer shadow-lg shadow-blue-600/25"
+              >
+                Xác thực OTP & Đồng bộ ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissReauthBanner(true)}
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Đóng thông báo"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {!currentUser ? (
           /* GUEST / LANDING VIEW REQUIRING LOGIN */
           <div className="py-10 sm:py-16 text-center max-w-3xl mx-auto space-y-8 animate-in fade-in">
@@ -406,8 +496,13 @@ export default function App() {
       {/* Modals */}
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
+        initialEmail={authInitialEmail}
+        onClose={() => {
+          setIsAuthModalOpen(false);
+          setAuthInitialEmail(undefined);
+        }}
         onSuccess={(user) => {
+          setDismissReauthBanner(true);
           setCurrentUser(user);
           reloadData();
         }}

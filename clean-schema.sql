@@ -119,6 +119,25 @@ CREATE TABLE IF NOT EXISTS otp_codes (
   created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 );
 
+-- 8. BẢNG PHIÊN ĐĂNG NHẬP ĐÁM MÂY (USER_SESSIONS)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'USER',
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+-- 9. BẢNG ĐỒNG BỘ DỮ LIỆU ĐA THIẾT BỊ (USER_SYNC_STATE)
+CREATE TABLE IF NOT EXISTS user_sync_state (
+  email TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- ------------------------------------------------------------------------------
 -- CÁC CHỈ MỤC TĂNG TỐC TRUY VẤN (INDEXES)
 -- ------------------------------------------------------------------------------
@@ -129,6 +148,7 @@ CREATE INDEX IF NOT EXISTS idx_questions_exam ON questions(exam_id);
 CREATE INDEX IF NOT EXISTS idx_reviews_user_due ON question_reviews(user_id, due_at);
 CREATE INDEX IF NOT EXISTS idx_mock_user_exam ON mock_attempts(user_id, exam_id);
 CREATE INDEX IF NOT EXISTS idx_otp_email_purpose ON otp_codes(email, purpose);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_email ON user_sessions(email, expires_at);
 
 -- ------------------------------------------------------------------------------
 -- KHỞI TẠO TÀI KHOẢN QUẢN TRỊ VIÊN DUY NHẤT (KHÔNG CÓ DỮ LIỆU ĐỀ MẪU)
