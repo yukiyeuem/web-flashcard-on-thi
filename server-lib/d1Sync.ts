@@ -135,11 +135,14 @@ function resolveUserIdForEmail(email: string, adminEmail: string): { userId: str
   };
 }
 
+let d1TablesEnsured = false;
+
 /**
  * Automatically ensures required D1 tables exist (zero manual SQL migration needed)
  */
-export async function ensureD1Tables(env: CloudEnv): Promise<void> {
+export async function ensureD1Tables(env: CloudEnv, force = false): Promise<void> {
   if (!env.DB) return;
+  if (d1TablesEnsured && !force) return;
 
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS otp_codes (
@@ -173,6 +176,8 @@ export async function ensureD1Tables(env: CloudEnv): Promise<void> {
       updated_at INTEGER NOT NULL
     )`
   ).run();
+
+  d1TablesEnsured = true;
 }
 
 interface VerifiedSession {
@@ -192,14 +197,31 @@ async function authenticateRequest(request: Request, env: CloudEnv): Promise<Ver
   const tokenHash = await sha256Hex(token);
   const now = Date.now();
 
-  const row = await env.DB.prepare(
-    `SELECT token_hash, email, user_id, role, expires_at, revoked_at
-     FROM user_sessions
-     WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
-     LIMIT 1`
-  )
-    .bind(tokenHash, now)
-    .first<{ token_hash: string; email: string; user_id: string; role: string; expires_at: number }>();
+  let row: { token_hash: string; email: string; user_id: string; role: string; expires_at: number } | null = null;
+  try {
+    row = await env.DB.prepare(
+      `SELECT token_hash, email, user_id, role, expires_at, revoked_at
+       FROM user_sessions
+       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+       LIMIT 1`
+    )
+      .bind(tokenHash, now)
+      .first<{ token_hash: string; email: string; user_id: string; role: string; expires_at: number }>();
+  } catch (err: any) {
+    if (String(err?.message || '').includes('no such table')) {
+      await ensureD1Tables(env, true);
+      row = await env.DB.prepare(
+        `SELECT token_hash, email, user_id, role, expires_at, revoked_at
+         FROM user_sessions
+         WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+         LIMIT 1`
+      )
+        .bind(tokenHash, now)
+        .first<{ token_hash: string; email: string; user_id: string; role: string; expires_at: number }>();
+    } else {
+      throw err;
+    }
+  }
 
   if (!row) return null;
 
@@ -514,6 +536,40 @@ export async function handleSyncGet(request: Request, env: CloudEnv): Promise<Re
       return jsonResponse({ error: 'Chưa xác thực phiên đăng nhập đám mây.', code: 'UNAUTHENTICATED' }, 401);
     }
 
+    const url = new URL(request.url);
+    const sinceParam = url.searchParams.get('since');
+    const since = sinceParam ? Number(sinceParam) : 0;
+
+    // Lightweight fast-path for real-time background checks: skip reading payload_json if unchanged
+    if (Number.isFinite(since) && since > 0) {
+      const meta = await env.DB.prepare(
+        `SELECT updated_at FROM user_sync_state WHERE email = ? LIMIT 1`
+      )
+        .bind(session.email)
+        .first<{ updated_at: number }>();
+
+      if (!meta) {
+        return jsonResponse({
+          success: true,
+          cloudEnabled: true,
+          unchanged: false,
+          hasData: false,
+          updatedAt: 0,
+          data: null
+        });
+      }
+
+      if (meta.updated_at <= since) {
+        return jsonResponse({
+          success: true,
+          cloudEnabled: true,
+          unchanged: true,
+          hasData: true,
+          updatedAt: meta.updated_at
+        });
+      }
+    }
+
     const row = await env.DB.prepare(
       `SELECT payload_json, updated_at FROM user_sync_state WHERE email = ? LIMIT 1`
     )
@@ -524,6 +580,7 @@ export async function handleSyncGet(request: Request, env: CloudEnv): Promise<Re
       return jsonResponse({
         success: true,
         cloudEnabled: true,
+        unchanged: false,
         hasData: false,
         updatedAt: 0,
         data: null
@@ -540,6 +597,7 @@ export async function handleSyncGet(request: Request, env: CloudEnv): Promise<Re
     return jsonResponse({
       success: true,
       cloudEnabled: true,
+      unchanged: false,
       hasData: Boolean(parsedData),
       updatedAt: row.updated_at,
       data: parsedData
@@ -611,15 +669,24 @@ export async function handleSyncPost(request: Request, env: CloudEnv): Promise<R
        ON CONFLICT(email) DO UPDATE SET
          user_id = excluded.user_id,
          payload_json = excluded.payload_json,
-         updated_at = excluded.updated_at`
+         updated_at = CASE
+           WHEN excluded.updated_at > user_sync_state.updated_at THEN excluded.updated_at
+           ELSE user_sync_state.updated_at + 1
+         END`
     )
       .bind(session.email, session.userId, payloadJson, now)
       .run();
 
+    const savedRow = await env.DB.prepare(
+      `SELECT updated_at FROM user_sync_state WHERE email = ? LIMIT 1`
+    )
+      .bind(session.email)
+      .first<{ updated_at: number }>();
+
     return jsonResponse({
       success: true,
       cloudEnabled: true,
-      updatedAt: now
+      updatedAt: savedRow?.updated_at || now
     });
   } catch (err: any) {
     return jsonResponse({ error: err?.message || 'Lỗi lưu dữ liệu đồng bộ lên D1' }, 500);

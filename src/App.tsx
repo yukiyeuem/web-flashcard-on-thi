@@ -37,10 +37,14 @@ export default function App() {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isAccountSettingsOpen, setIsAccountSettingsOpen] = useState(false);
 
-  // Cloud sync state (Cloudflare D1 cross-device sync)
+  // Cloud sync state (Cloudflare D1 cross-device real-time sync)
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>(() => storage.getCloudSyncState());
   const [dismissReauthBanner, setDismissReauthBanner] = useState(false);
-  const lastAutoSyncRef = useRef<number>(0);
+  const activeExamIdRef = useRef<string | null>(activeExam?.id || null);
+
+  useEffect(() => {
+    activeExamIdRef.current = activeExam?.id || null;
+  }, [activeExam?.id]);
 
   // Create / Edit Certificate (Exam) Modal
   const [isExamModalOpen, setIsExamModalOpen] = useState(false);
@@ -62,11 +66,14 @@ export default function App() {
       const userExams = storage.getExams(updatedUser.id);
       setExams(userExams);
 
-      const targetId = (typeof preferredExamId === 'string' && preferredExamId) ? preferredExamId : activeExam?.id;
+      const targetId = (typeof preferredExamId === 'string' && preferredExamId)
+        ? preferredExamId
+        : (activeExamIdRef.current || activeExam?.id);
       const currentSelectedExam = targetId
         ? (userExams.find(e => e.id === targetId) || userExams[0] || null)
         : (userExams[0] || null);
 
+      activeExamIdRef.current = currentSelectedExam?.id || null;
       setActiveExam(currentSelectedExam);
 
       if (currentSelectedExam) {
@@ -169,43 +176,20 @@ export default function App() {
     return storage.subscribeCloudSync(setCloudSyncState);
   }, []);
 
-  const runCloudSync = async (user: User, opts: { force?: boolean; promptReauth?: boolean } = {}) => {
-    const now = Date.now();
-    if (!opts.force && now - lastAutoSyncRef.current < 15000) return;
-    lastAutoSyncRef.current = now;
-
-    const result = await storage.syncWithCloud(user);
-    if (result.changed) {
-      reloadData();
-    }
-    if (opts.promptReauth && result.status === 'NEEDS_REAUTH') {
-      setDismissReauthBanner(false);
-      setAuthInitialEmail(user.email);
-      setIsAuthModalOpen(true);
-    }
-  };
-
   useEffect(() => {
     reloadData();
-    if (currentUser) {
-      setDismissReauthBanner(false);
-      runCloudSync(currentUser, { force: true, promptReauth: false });
+    if (!currentUser) {
+      storage.stopRealtimeSync();
+      return;
     }
-  }, [currentUser?.id]);
 
-  // Automatically pull latest changes when switching between PC and Phone tabs
-  useEffect(() => {
-    if (!currentUser) return;
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        runCloudSync(currentUser, { force: false, promptReauth: false });
-      }
-    };
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    setDismissReauthBanner(false);
+    storage.startRealtimeSync(currentUser, () => {
+      reloadData();
+    });
+
     return () => {
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      storage.stopRealtimeSync();
     };
   }, [currentUser?.id]);
 
@@ -281,8 +265,6 @@ export default function App() {
           setActiveTab('mock');
           setViewingResultAttempt(null);
         }}
-        onSyncNow={currentUser ? () => runCloudSync(currentUser, { force: true, promptReauth: true }) : undefined}
-        isSyncing={cloudSyncState.status === 'SYNCING'}
       />
 
       {/* Main Content Area */}

@@ -62,8 +62,17 @@ let memorySessionToken: string | null = null;
 class StorageService {
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight = false;
+  private pushInFlight = false;
+  private hasPendingLocalPush = false;
+  private localMutationSeq = 0;
+  private lastRemoteUpdatedAt = 0;
   private syncListeners = new Set<(state: CloudSyncState) => void>();
   private cloudState: CloudSyncState = { status: 'IDLE', lastSyncedAt: null, error: null };
+  private realtimeInterval: ReturnType<typeof setInterval> | null = null;
+  private realtimeCleanup: (() => void) | null = null;
+  private realtimeUserId: string | null = null;
+  private realtimeOnUpdate: (() => void) | null = null;
+  private broadcastChannel: BroadcastChannel | null = null;
 
   constructor() {
     this.init();
@@ -316,9 +325,22 @@ class StorageService {
     return { exams, topics, questions, progress, mockAttempts, deletedIds };
   }
 
+  private notifyLocalTabs(userId: string) {
+    try {
+      this.broadcastChannel?.postMessage({ type: 'DATA_UPDATED', userId, ts: Date.now() });
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+
   public scheduleCloudPush(userId: string) {
     const current = this.getCurrentUser();
     if (!current || current.id !== userId) return;
+
+    this.localMutationSeq += 1;
+    this.hasPendingLocalPush = true;
+    this.notifyLocalTabs(userId);
+
     if (this.cloudState.status === 'NEEDS_REAUTH') return;
 
     if (this.syncTimer) {
@@ -327,19 +349,36 @@ class StorageService {
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
       this.pushToCloud(userId).catch(() => {});
-    }, 400);
+    }, 200);
   }
 
-  public async pushToCloud(userId: string): Promise<boolean> {
+  public flushPendingPush(userId: string, keepalive = false) {
+    if (!this.hasPendingLocalPush) return;
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    this.pushToCloud(userId, keepalive).catch(() => {});
+  }
+
+  public async pushToCloud(userId: string, keepalive = false): Promise<boolean> {
     const current = this.getCurrentUser();
     if (!current || current.id !== userId) return false;
+    if (this.pushInFlight && !keepalive) {
+      this.hasPendingLocalPush = true;
+      return false;
+    }
 
+    const seqAtStart = this.localMutationSeq;
     const payload = this.getUserCloudPayload(userId);
+    this.pushInFlight = true;
+
     try {
       this.emitCloudState({ status: 'SYNCING', error: null });
       const res = await fetch('/api/sync', {
         method: 'POST',
         credentials: 'include',
+        keepalive,
         headers: this.buildApiHeaders(true),
         body: JSON.stringify({ data: payload })
       });
@@ -349,20 +388,36 @@ class StorageService {
         return false;
       }
       if (!res.ok) {
+        this.hasPendingLocalPush = true;
         this.emitCloudState({ status: 'OFFLINE', error: `Sync HTTP ${res.status}` });
         return false;
       }
 
       const body: any = await res.json().catch(() => ({}));
+      const serverUpdatedAt = Number(body.updatedAt) || Date.now();
+      this.lastRemoteUpdatedAt = Math.max(this.lastRemoteUpdatedAt, serverUpdatedAt);
+
+      if (this.localMutationSeq === seqAtStart) {
+        this.hasPendingLocalPush = false;
+      }
+
       this.emitCloudState({
         status: 'SYNCED',
-        lastSyncedAt: body.updatedAt || Date.now(),
+        lastSyncedAt: serverUpdatedAt,
         error: null
       });
+
+      // If another edit happened while this push was in-flight, push again immediately
+      if (this.localMutationSeq > seqAtStart) {
+        this.scheduleCloudPush(userId);
+      }
       return true;
     } catch {
+      this.hasPendingLocalPush = true;
       this.emitCloudState({ status: 'OFFLINE', error: 'Không thể kết nối máy chủ đồng bộ.' });
       return false;
+    } finally {
+      this.pushInFlight = false;
     }
   }
 
@@ -370,17 +425,31 @@ class StorageService {
    * Pull cloud snapshot from Cloudflare D1, merge safely without data loss,
    * and push merged changes back to D1 if local had newer/unpushed data.
    */
-  public async syncWithCloud(user: User): Promise<{ status: CloudSyncStatus; changed: boolean }> {
+  public async syncWithCloud(
+    user: User,
+    options: { incremental?: boolean; silent?: boolean } = {}
+  ): Promise<{ status: CloudSyncStatus; changed: boolean }> {
     if (!user?.id) return { status: 'IDLE', changed: false };
-    if (this.syncInFlight) {
+    if (this.syncInFlight || this.pushInFlight) {
+      return { status: this.cloudState.status, changed: false };
+    }
+
+    // If local has queued edits waiting to upload, flush them first instead of polling
+    if (this.hasPendingLocalPush && options.incremental) {
+      await this.pushToCloud(user.id);
       return { status: this.cloudState.status, changed: false };
     }
 
     this.syncInFlight = true;
-    this.emitCloudState({ status: 'SYNCING', error: null });
+    if (!options.silent) {
+      this.emitCloudState({ status: 'SYNCING', error: null });
+    }
 
     try {
-      const res = await fetch('/api/sync', {
+      const useSince = Boolean(options.incremental && this.lastRemoteUpdatedAt > 0 && !this.hasPendingLocalPush);
+      const endpoint = useSince ? `/api/sync?since=${encodeURIComponent(String(this.lastRemoteUpdatedAt))}` : '/api/sync';
+
+      const res = await fetch(endpoint, {
         method: 'GET',
         credentials: 'include',
         headers: this.buildApiHeaders(false)
@@ -402,6 +471,16 @@ class StorageService {
         return { status: 'OFFLINE', changed: false };
       }
 
+      // Fast-path: nothing changed on Cloudflare D1 since our last sync
+      if (body.unchanged) {
+        const remoteTs = Number(body.updatedAt) || this.lastRemoteUpdatedAt;
+        this.lastRemoteUpdatedAt = Math.max(this.lastRemoteUpdatedAt, remoteTs);
+        if (this.cloudState.status !== 'SYNCED') {
+          this.emitCloudState({ status: 'SYNCED', lastSyncedAt: remoteTs, error: null });
+        }
+        return { status: 'SYNCED', changed: false };
+      }
+
       const remoteData: CloudSyncPayload | null = body.hasData && body.data ? body.data : null;
       const localBefore = this.getUserCloudPayload(user.id);
       const localJsonBefore = JSON.stringify(localBefore);
@@ -413,6 +492,7 @@ class StorageService {
 
       if (localChanged) {
         this.replaceUserCollections(user.id, merged);
+        this.notifyLocalTabs(user.id);
       }
 
       const localHasAnyData =
@@ -435,18 +515,23 @@ class StorageService {
         });
         if (pushRes.ok) {
           const pushBody: any = await pushRes.json().catch(() => ({}));
+          const updatedAt = Number(pushBody.updatedAt) || Date.now();
+          this.lastRemoteUpdatedAt = Math.max(this.lastRemoteUpdatedAt, updatedAt);
+          this.hasPendingLocalPush = false;
           this.emitCloudState({
             status: 'SYNCED',
-            lastSyncedAt: pushBody.updatedAt || Date.now(),
+            lastSyncedAt: updatedAt,
             error: null
           });
           return { status: 'SYNCED', changed: localChanged };
         }
       }
 
+      const remoteUpdatedAt = Number(body.updatedAt) || Date.now();
+      this.lastRemoteUpdatedAt = Math.max(this.lastRemoteUpdatedAt, remoteUpdatedAt);
       this.emitCloudState({
         status: 'SYNCED',
-        lastSyncedAt: body.updatedAt || Date.now(),
+        lastSyncedAt: remoteUpdatedAt,
         error: null
       });
       return { status: 'SYNCED', changed: localChanged };
@@ -456,6 +541,129 @@ class StorageService {
     } finally {
       this.syncInFlight = false;
     }
+  }
+
+  /**
+   * Starts fully automatic real-time two-way sync across PC, Phone, and browser tabs.
+   * - Initial full merge immediately on start
+   * - Lightweight 3-second incremental D1 checks while tab is visible & online
+   * - Instant sync on network reconnect, tab focus, and same-browser tab edits
+   * - Automatic keepalive upload flush on tab hide / close
+   */
+  public startRealtimeSync(user: User, onDataUpdated: () => void) {
+    this.stopRealtimeSync();
+    if (!user?.id) return;
+
+    this.realtimeUserId = user.id;
+    this.realtimeOnUpdate = onDataUpdated;
+
+    const runSync = async (incremental: boolean) => {
+      if (this.realtimeUserId !== user.id) return;
+      if (incremental && this.cloudState.status === 'NEEDS_REAUTH') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (incremental && typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+      const result = await this.syncWithCloud(user, { incremental, silent: incremental });
+      if (result.changed && this.realtimeUserId === user.id) {
+        this.realtimeOnUpdate?.();
+      }
+    };
+
+    // 1. Immediate initial two-way sync
+    runSync(false).catch(() => {});
+
+    // 2. Real-time background incremental check every 3s while active
+    this.realtimeInterval = setInterval(() => {
+      runSync(true).catch(() => {});
+    }, 3000);
+
+    // 3. Same-device multi-tab instant sync via BroadcastChannel + storage events
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.broadcastChannel = new BroadcastChannel('certflash_realtime_sync');
+        this.broadcastChannel.onmessage = (event) => {
+          if (event?.data?.type === 'DATA_UPDATED' && event.data.userId === user.id) {
+            this.realtimeOnUpdate?.();
+          }
+        };
+      } catch {
+        this.broadcastChannel = null;
+      }
+    }
+
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (
+        e.key === STORAGE_KEYS.EXAMS ||
+        e.key === STORAGE_KEYS.TOPICS ||
+        e.key === STORAGE_KEYS.QUESTIONS ||
+        e.key === STORAGE_KEYS.PROGRESS ||
+        e.key === STORAGE_KEYS.MOCK_ATTEMPTS
+      ) {
+        this.realtimeOnUpdate?.();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        this.flushPendingPush(user.id, true);
+      } else if (document.visibilityState === 'visible') {
+        runSync(true).catch(() => {});
+      }
+    };
+
+    const handleFocus = () => {
+      runSync(true).catch(() => {});
+    };
+
+    const handleOnline = () => {
+      if (this.hasPendingLocalPush) {
+        this.pushToCloud(user.id)
+          .then(() => runSync(false))
+          .catch(() => {});
+      } else {
+        runSync(false).catch(() => {});
+      }
+    };
+
+    const handlePageHide = () => {
+      this.flushPendingPush(user.id, true);
+    };
+
+    window.addEventListener('storage', handleStorageEvent);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pagehide', handlePageHide);
+
+    this.realtimeCleanup = () => {
+      window.removeEventListener('storage', handleStorageEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }
+
+  public stopRealtimeSync() {
+    if (this.realtimeInterval) {
+      clearInterval(this.realtimeInterval);
+      this.realtimeInterval = null;
+    }
+    if (this.realtimeCleanup) {
+      this.realtimeCleanup();
+      this.realtimeCleanup = null;
+    }
+    if (this.broadcastChannel) {
+      try {
+        this.broadcastChannel.close();
+      } catch {
+        // Ignore
+      }
+      this.broadcastChannel = null;
+    }
+    this.realtimeUserId = null;
+    this.realtimeOnUpdate = null;
   }
 
   private init() {
@@ -672,10 +880,13 @@ class StorageService {
   }
 
   public logout() {
+    this.stopRealtimeSync();
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
+    this.hasPendingLocalPush = false;
+    this.lastRemoteUpdatedAt = 0;
     const headers = this.buildApiHeaders(false);
     memorySessionToken = null;
     localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
