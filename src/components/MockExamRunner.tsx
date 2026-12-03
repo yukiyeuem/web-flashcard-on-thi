@@ -32,15 +32,64 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
   onFinishAttempt,
   onCancelAttempt
 }) => {
-  const [attempt, setAttempt] = useState<MockAttempt | null>(null);
+  const DURATION_PRESETS = [15, 30, 60, 120] as const;
+  const [attempt, setAttempt] = useState<MockAttempt | null>(() => {
+    const active = storage.getActiveMockAttempt(currentUser.id);
+    return active && active.exam_id === activeExam.id ? active : null;
+  });
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [timeLeftMs, setTimeLeftMs] = useState<number>(0);
+  const [timeLeftMs, setTimeLeftMs] = useState<number>(() => {
+    const active = storage.getActiveMockAttempt(currentUser.id);
+    if (active && active.exam_id === activeExam.id) {
+      return Math.max(0, active.deadline_at - Date.now());
+    }
+    return 0;
+  });
   const [saveStatus, setSaveStatus] = useState<'IDLE' | 'SAVING' | 'SAVED' | 'CONFLICT' | 'DEADLINE'>('IDLE');
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
-  const [customDuration, setCustomDuration] = useState(activeExam.default_time_minutes || 60);
+  const [customDuration, setCustomDuration] = useState<number>(() => {
+    const def = activeExam.default_time_minutes;
+    return DURATION_PRESETS.includes(def as (typeof DURATION_PRESETS)[number]) ? def : 60;
+  });
   const [customQuestionCount, setCustomQuestionCount] = useState<number>(questions.length || 10);
   const [customPassingScore, setCustomPassingScore] = useState<number>(activeExam.passing_score || 72);
+  const autoSubmittedRef = useRef(false);
+
+  // Resume active attempt when switching exams or re-entering mock tab
+  useEffect(() => {
+    const active = storage.getActiveMockAttempt(currentUser.id);
+    if (active && active.exam_id === activeExam.id) {
+      setAttempt(active);
+      setTimeLeftMs(Math.max(0, active.deadline_at - Date.now()));
+      setSaveStatus('SAVED');
+    } else {
+      setAttempt(null);
+      setCurrentIndex(0);
+      setTimeLeftMs(0);
+    }
+    autoSubmittedRef.current = false;
+  }, [currentUser.id, activeExam.id]);
+
+  // Live countdown timer based on attempt.deadline_at
+  useEffect(() => {
+    if (!attempt || attempt.status !== 'IN_PROGRESS') return;
+
+    const tick = () => {
+      const remaining = Math.max(0, attempt.deadline_at - Date.now());
+      setTimeLeftMs(remaining);
+      if (remaining === 0 && !autoSubmittedRef.current) {
+        autoSubmittedRef.current = true;
+        const completed = storage.submitMockExam(currentUser.id, attempt.id);
+        onFinishAttempt(completed);
+      }
+    };
+
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [attempt?.id, attempt?.status, attempt?.deadline_at, currentUser.id]);
 
   // Sync customQuestionCount when questions change
   useEffect(() => {
@@ -51,25 +100,26 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
 
   // Start new attempt (ADD-10 check)
   const handleStartAttempt = () => {
+    setFormError(null);
     try {
       if (questions.length === 0) {
-        alert('Chứng chỉ này chưa có câu hỏi nào để thi thử.');
+        setFormError('Chứng chỉ này chưa có câu hỏi nào để thi thử.');
         return;
       }
 
       const count = Number(customQuestionCount);
       if (isNaN(count) || count <= 0) {
-        alert('Số lượng câu hỏi phải là số nguyên dương lớn hơn 0.');
+        setFormError('Số lượng câu hỏi phải là số nguyên dương lớn hơn 0.');
         return;
       }
       if (count > questions.length) {
-        alert(`Số lượng câu hỏi (${count}) không được vượt quá tổng số câu hiện có trong bài thi (${questions.length} câu).`);
+        setFormError(`Số lượng câu hỏi (${count}) không được vượt quá tổng số câu hiện có trong bài thi (${questions.length} câu).`);
         return;
       }
 
       const passing = Number(customPassingScore);
       if (isNaN(passing) || passing <= 0 || passing > 100) {
-        alert('Điểm yêu cầu đỗ phải từ 1% đến 100%.');
+        setFormError('Điểm yêu cầu đỗ phải từ 1% đến 100%.');
         return;
       }
 
@@ -83,12 +133,13 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
         passing
       );
 
+      autoSubmittedRef.current = false;
       setAttempt(newAttempt);
       setCurrentIndex(0);
       setTimeLeftMs(customDuration * 60 * 1000);
       setSaveStatus('SAVED');
     } catch (err: any) {
-      alert(err.message);
+      setFormError(err.message || 'Không thể bắt đầu bài thi thử.');
     }
   };
 
@@ -307,7 +358,7 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
           </div>
         </div>
 
-        {/* Custom Duration */}
+        {/* Custom Duration: 15, 30, 60, 120 minutes */}
         <div>
           <div className="flex items-center justify-between mb-2">
             <label className="text-xs font-bold text-slate-200">
@@ -316,15 +367,15 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
             <span className="text-xs font-mono font-bold text-amber-400">{customDuration} phút</span>
           </div>
           <div className="grid grid-cols-4 gap-2.5">
-            {[15, 30, 60, activeExam.default_time_minutes || 130].map(mins => (
+            {DURATION_PRESETS.map(mins => (
               <button
                 key={mins}
                 type="button"
                 onClick={() => setCustomDuration(mins)}
-                className={`py-2.5 rounded-xl text-xs font-bold border-2 transition ${
+                className={`py-2.5 rounded-xl text-xs font-bold border-2 transition cursor-pointer ${
                   customDuration === mins
                     ? 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-600/30'
-                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white hover:border-slate-500'
                 }`}
               >
                 {mins} phút
@@ -333,11 +384,18 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
           </div>
         </div>
 
+        {formError && (
+          <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/30 text-xs text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        )}
+
         <button
           onClick={handleStartAttempt}
           className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold text-sm rounded-2xl transition flex items-center justify-center gap-2 shadow-xl shadow-emerald-600/30 cursor-pointer"
         >
-          <span>Bắt đầu thi thử ({customQuestionCount} câu • Cần {customPassingScore}%)</span>
+          <span>Bắt đầu thi thử ({customQuestionCount} câu • {customDuration} phút • Cần {customPassingScore}%)</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>
@@ -560,8 +618,8 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
             {/* Status Legend */}
             <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400 mb-4 pb-3 border-b border-slate-800">
               <div className="flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded bg-blue-600" />
-                <span>Đã trả lời ({answeredCount})</span>
+                <span className="w-3 h-3 rounded bg-emerald-500" />
+                <span>Đã làm ({answeredCount})</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded bg-amber-500" />
@@ -580,25 +638,30 @@ export const MockExamRunner: React.FC<MockExamRunnerProps> = ({
                 const isAnswered = it.selected_answers.length > 0;
                 const isFlagged = it.is_flagged;
 
-                let badgeStyle = 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-500';
-                if (isCurrent) {
-                  badgeStyle = 'ring-2 ring-white border-transparent text-white font-extrabold';
-                }
-                if (isFlagged) {
-                  badgeStyle += ' bg-amber-500/25 border-amber-500 text-amber-300';
+                // Mutually exclusive base color classes (avoid Tailwind bg-slate-800 overriding answered green)
+                let colorStyle = 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-500 hover:text-slate-200';
+                if (isAnswered && isFlagged) {
+                  colorStyle = 'bg-emerald-600 border-amber-400 text-white font-bold shadow-sm shadow-emerald-600/30';
                 } else if (isAnswered) {
-                  badgeStyle += ' bg-blue-600/30 border-blue-500 text-blue-200 font-semibold';
+                  colorStyle = 'bg-emerald-600 border-emerald-400 text-white font-bold shadow-sm shadow-emerald-600/30';
+                } else if (isFlagged) {
+                  colorStyle = 'bg-amber-500/25 border-amber-500 text-amber-300 font-bold';
                 }
+
+                const currentRing = isCurrent
+                  ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 font-extrabold'
+                  : '';
 
                 return (
                   <button
                     key={it.question_id}
+                    type="button"
                     onClick={() => setCurrentIndex(idx)}
-                    className={`h-9 rounded-xl border text-xs flex items-center justify-center transition relative ${badgeStyle}`}
+                    className={`h-9 rounded-xl border text-xs flex items-center justify-center transition relative cursor-pointer ${colorStyle} ${currentRing}`}
                   >
                     <span>{idx + 1}</span>
                     {isFlagged && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 absolute top-1 right-1" />
+                      <span className="w-2 h-2 rounded-full bg-amber-400 ring-1 ring-slate-950 absolute top-1 right-1" />
                     )}
                   </button>
                 );
